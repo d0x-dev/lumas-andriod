@@ -33,7 +33,7 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.Zap
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -547,7 +547,7 @@ private fun ProviderEditSheet(
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
-                            Icons.Default.Zap,
+                            Icons.Default.Bolt,
                             contentDescription = null,
                             tint = palette.accent,
                             modifier = Modifier.size(16.dp)
