@@ -206,12 +206,13 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
                         notice = state.providerNotice,
                         onDismissNotice = { viewModel.clearNotice() },
                         onSaveProvider = { viewModel.saveProvider(it) },
-                        onAddCustomProvider = { name, proto, url, key, model ->
-                            viewModel.addCustomProvider(name, proto, url, key, model)
+                        onAddCustomProvider = { name, proto, url, key, model, models ->
+                            viewModel.addCustomProvider(name, proto, url, key, model, models)
                         },
                         onRemoveProvider = { viewModel.removeProvider(it) },
                         onResetProvider = { viewModel.resetPresetProvider(it) },
                         onFetchModels = { viewModel.fetchModels(it) },
+                        onFetchDraftModels = { draft, cb -> viewModel.fetchModelsForDraft(draft, cb) },
                         onTestProvider = { viewModel.testProvider(it) },
                         onAddModel = { pid, mid -> viewModel.addModelToProvider(pid, mid) },
                         onRemoveModel = { pid, mid -> viewModel.removeModelFromProvider(pid, mid) },

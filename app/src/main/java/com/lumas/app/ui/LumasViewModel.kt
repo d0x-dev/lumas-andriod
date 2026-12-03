@@ -918,8 +918,10 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         protocol: ProviderProtocol,
         baseUrl: String,
         apiKey: String,
-        modelId: String
+        modelId: String,
+        cachedModels: List<String> = emptyList()
     ) {
+        val mergedModels = (cachedModels + modelId.trim()).filter { it.isNotBlank() }.distinct()
         val record = ProviderRecord(
             id = "custom-${UUID.randomUUID().toString().take(8)}",
             kind = "custom",
@@ -928,11 +930,11 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
             protocol = protocol,
             baseUrl = baseUrl.trim(),
             apiKey = apiKey.trim(),
-            modelId = modelId.trim(),
+            modelId = modelId.trim().ifEmpty { mergedModels.firstOrNull().orEmpty() },
             enabled = true,
             requiresApiKey = apiKey.isNotBlank(),
             summary = baseUrl.trim(),
-            cachedModels = if (modelId.isNotBlank()) listOf(modelId.trim()) else emptyList()
+            cachedModels = mergedModels
         )
         saveProvider(record)
         _providerNotice.value = "Added ${record.name}"
@@ -984,6 +986,26 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                 _providerNotice.value = "$msg$sshNote"
             }.onFailure { err ->
                 _providerNotice.value = "Test failed: ${err.message}$sshNote"
+            }
+            _fetchingProviderIds.value = _fetchingProviderIds.value - provider.id
+        }
+    }
+
+    fun fetchModelsForDraft(
+        provider: ProviderRecord,
+        onModelsFetched: (List<String>) -> Unit
+    ) {
+        if (provider.id in _fetchingProviderIds.value) return
+        _fetchingProviderIds.value = _fetchingProviderIds.value + provider.id
+        _providerNotice.value = null
+
+        viewModelScope.launch {
+            val result = aiClient.fetchModels(provider)
+            result.onSuccess { models ->
+                onModelsFetched(models)
+                _providerNotice.value = "Fetched ${models.size} models from ${provider.name.ifBlank { "endpoint" }}"
+            }.onFailure { err ->
+                _providerNotice.value = "Failed to fetch models: ${err.message}"
             }
             _fetchingProviderIds.value = _fetchingProviderIds.value - provider.id
         }

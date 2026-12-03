@@ -84,10 +84,11 @@ fun ProvidersScreen(
     notice: String?,
     onDismissNotice: () -> Unit,
     onSaveProvider: (ProviderRecord) -> Unit,
-    onAddCustomProvider: (name: String, protocol: ProviderProtocol, baseUrl: String, apiKey: String, modelId: String) -> Unit,
+    onAddCustomProvider: (name: String, protocol: ProviderProtocol, baseUrl: String, apiKey: String, modelId: String, cachedModels: List<String>) -> Unit,
     onRemoveProvider: (String) -> Unit,
     onResetProvider: (String) -> Unit,
     onFetchModels: (ProviderRecord) -> Unit,
+    onFetchDraftModels: (ProviderRecord, (List<String>) -> Unit) -> Unit,
     onTestProvider: (ProviderRecord) -> Unit,
     onAddModel: (providerId: String, modelId: String) -> Unit,
     onRemoveModel: (providerId: String, modelId: String) -> Unit,
@@ -251,9 +252,9 @@ fun ProvidersScreen(
         val latest = providers.firstOrNull { it.id == current.id } ?: current
         ProviderEditSheet(
             provider = latest,
-            isFetching = latest.id in fetchingProviderIds,
+            fetchingProviderIds = fetchingProviderIds,
             sheetNotice = notice,
-            onFetchModels = { onFetchModels(it) },
+            onFetchModels = { draft, _ -> onFetchModels(draft) },
             onTestProvider = { onTestProvider(it) },
             onAddModel = { mid -> onAddModel(latest.id, mid) },
             onRemoveModel = { mid -> onRemoveModel(latest.id, mid) },
@@ -283,10 +284,10 @@ fun ProvidersScreen(
     if (addingCustom) {
         ProviderEditSheet(
             provider = null,
-            isFetching = false,
+            fetchingProviderIds = fetchingProviderIds,
             sheetNotice = notice,
-            onFetchModels = {},
-            onTestProvider = {},
+            onFetchModels = { draft, onLoaded -> onFetchDraftModels(draft, onLoaded) },
+            onTestProvider = { onTestProvider(it) },
             onAddModel = {},
             onRemoveModel = {},
             onSave = { newRecord ->
@@ -295,7 +296,8 @@ fun ProvidersScreen(
                     newRecord.protocol,
                     newRecord.baseUrl,
                     newRecord.apiKey,
-                    newRecord.modelId
+                    newRecord.modelId,
+                    newRecord.cachedModels
                 )
                 addingCustom = false
             },
@@ -401,9 +403,9 @@ private fun ProviderCard(
 @Composable
 private fun ProviderEditSheet(
     provider: ProviderRecord?,
-    isFetching: Boolean,
+    fetchingProviderIds: Set<String>,
     sheetNotice: String?,
-    onFetchModels: (ProviderRecord) -> Unit,
+    onFetchModels: (ProviderRecord, (List<String>) -> Unit) -> Unit,
     onTestProvider: (ProviderRecord) -> Unit,
     onAddModel: (String) -> Unit,
     onRemoveModel: (String) -> Unit,
@@ -415,6 +417,8 @@ private fun ProviderEditSheet(
     val palette = LocalLumasPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isNew = provider == null
+    val stableId = remember(provider?.id) { provider?.id ?: "draft-new-provider" }
+    val isFetching = stableId in fetchingProviderIds
 
     var name by remember(provider?.id) { mutableStateOf(provider?.name ?: "") }
     var protocol by remember(provider?.id) { mutableStateOf(provider?.protocol ?: ProviderProtocol.OPENAI) }
@@ -424,8 +428,11 @@ private fun ProviderEditSheet(
     var enabled by remember(provider?.id) { mutableStateOf(provider?.enabled ?: true) }
     var showKey by remember { mutableStateOf(false) }
     var newModelInput by remember { mutableStateOf("") }
+    var draftModels by remember(provider?.id, provider?.cachedModels) {
+        mutableStateOf(provider?.cachedModels.orEmpty())
+    }
 
-    val cachedModels = provider?.cachedModels.orEmpty()
+    val cachedModels = if (isNew) draftModels else provider?.cachedModels.orEmpty()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -528,151 +535,172 @@ private fun ProviderEditSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (!isNew && provider != null) {
-                val draftProvider = provider.copy(
-                    name = name.trim().ifEmpty { provider.name },
-                    protocol = protocol,
-                    baseUrl = baseUrl.trim(),
-                    apiKey = apiKey.trim(),
-                    modelId = modelId.trim(),
-                    enabled = enabled
-                )
+            val draftProvider = ProviderRecord(
+                id = stableId,
+                kind = provider?.kind ?: "custom",
+                name = name.trim().ifEmpty { provider?.name ?: "Custom Provider" },
+                category = provider?.category ?: ProviderCategory.CUSTOM,
+                protocol = protocol,
+                baseUrl = baseUrl.trim(),
+                apiKey = apiKey.trim(),
+                modelId = modelId.trim(),
+                enabled = enabled,
+                requiresApiKey = apiKey.isNotBlank(),
+                summary = baseUrl.trim(),
+                cachedModels = cachedModels
+            )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { onTestProvider(draftProvider) },
-                        enabled = !isFetching,
-                        border = BorderStroke(1.dp, palette.lineStrong),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onTestProvider(draftProvider) },
+                    enabled = !isFetching && baseUrl.isNotBlank(),
+                    border = BorderStroke(1.dp, palette.lineStrong),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Default.Bolt,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Test", color = palette.text, fontSize = 13.sp)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onFetchModels(draftProvider) { fetched ->
+                            draftModels = fetched
+                            if (modelId.isBlank() && fetched.isNotEmpty()) {
+                                modelId = fetched.first()
+                            }
+                        }
+                    },
+                    enabled = !isFetching && baseUrl.isNotBlank(),
+                    border = BorderStroke(1.dp, palette.lineStrong),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isFetching) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accent
+                        )
+                    } else {
                         Icon(
-                            Icons.Default.Bolt,
+                            Icons.Default.Refresh,
                             contentDescription = null,
                             tint = palette.accent,
                             modifier = Modifier.size(16.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Test", color = palette.text, fontSize = 13.sp)
                     }
-
-                    OutlinedButton(
-                        onClick = { onFetchModels(draftProvider) },
-                        enabled = !isFetching,
-                        border = BorderStroke(1.dp, palette.lineStrong),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        if (isFetching) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(15.dp),
-                                strokeWidth = 2.dp,
-                                color = palette.accent
-                            )
-                        } else {
-                            Icon(
-                                Icons.Default.Refresh,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text("Fetch Models", color = palette.text, fontSize = 13.sp)
-                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Fetch Models", color = palette.text, fontSize = 13.sp)
                 }
+            }
 
-                if (!sheetNotice.isNullOrBlank()) {
-                    val isErr = sheetNotice.contains("failed", ignoreCase = true) ||
-                        sheetNotice.contains("error", ignoreCase = true)
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isErr) palette.danger.copy(alpha = 0.14f) else palette.accent.copy(alpha = 0.14f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isErr) palette.danger.copy(alpha = 0.5f) else palette.accent.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = sheetNotice,
-                            fontSize = 12.sp,
-                            color = if (isErr) palette.danger else palette.text,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            if (!sheetNotice.isNullOrBlank()) {
+                val isErr = sheetNotice.contains("failed", ignoreCase = true) ||
+                    sheetNotice.contains("error", ignoreCase = true)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isErr) palette.danger.copy(alpha = 0.14f) else palette.accent.copy(alpha = 0.14f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isErr) palette.danger.copy(alpha = 0.5f) else palette.accent.copy(alpha = 0.5f)
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    OutlinedTextField(
-                        value = newModelInput,
-                        onValueChange = { newModelInput = it },
-                        label = { Text("Add Model ID") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = {
-                            if (newModelInput.isNotBlank()) {
-                                val trimmed = newModelInput.trim()
-                                onAddModel(trimmed)
-                                if (modelId.isBlank()) modelId = trimmed
-                                newModelInput = ""
-                            }
-                        },
-                        enabled = newModelInput.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.accent,
-                            contentColor = palette.accentInk
-                        ),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "Add model", modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                if (cachedModels.isNotEmpty()) {
                     Text(
-                        text = "Models (${cachedModels.size}) · Tap to select, × to delete",
+                        text = sheetNotice,
                         fontSize = 12.sp,
-                        color = palette.muted
+                        color = if (isErr) palette.danger else palette.text,
+                        modifier = Modifier.padding(10.dp)
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        cachedModels.take(32).forEach { m ->
-                            val selected = m == modelId
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) palette.accent.copy(alpha = 0.2f) else palette.surface,
-                                border = BorderStroke(1.dp, if (selected) palette.accent else palette.line),
-                                modifier = Modifier.clickable { modelId = m }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = newModelInput,
+                    onValueChange = { newModelInput = it },
+                    label = { Text("Add Model ID") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        if (newModelInput.isNotBlank()) {
+                            val trimmed = newModelInput.trim()
+                            if (isNew) {
+                                draftModels = (draftModels + trimmed).distinct()
+                            } else {
+                                onAddModel(trimmed)
+                            }
+                            if (modelId.isBlank()) modelId = trimmed
+                            newModelInput = ""
+                        }
+                    },
+                    enabled = newModelInput.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accent,
+                        contentColor = palette.accentInk
+                    ),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add model", modifier = Modifier.size(18.dp))
+                }
+            }
+
+            if (cachedModels.isNotEmpty()) {
+                Text(
+                    text = "Models (${cachedModels.size}) · Tap to select, × to delete",
+                    fontSize = 12.sp,
+                    color = palette.muted
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    cachedModels.take(32).forEach { m ->
+                        val selected = m == modelId
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) palette.accent.copy(alpha = 0.2f) else palette.surface,
+                            border = BorderStroke(1.dp, if (selected) palette.accent else palette.line),
+                            modifier = Modifier.clickable { modelId = m }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = m,
-                                        fontSize = 11.sp,
-                                        color = if (selected) palette.accent else palette.textSoft
-                                    )
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Delete model",
-                                        tint = palette.dim,
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clickable { onRemoveModel(m) }
-                                    )
-                                }
+                                Text(
+                                    text = m,
+                                    fontSize = 11.sp,
+                                    color = if (selected) palette.accent else palette.textSoft
+                                )
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Delete model",
+                                    tint = palette.dim,
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable {
+                                            if (isNew) {
+                                                draftModels = draftModels.filterNot { it == m }
+                                            } else {
+                                                onRemoveModel(m)
+                                            }
+                                        }
+                                )
                             }
                         }
                     }
@@ -712,7 +740,8 @@ private fun ProviderEditSheet(
                             baseUrl = baseUrl.trim(),
                             apiKey = apiKey.trim(),
                             modelId = modelId.trim(),
-                            enabled = enabled
+                            enabled = enabled,
+                            cachedModels = cachedModels
                         )
                     )
                 },
