@@ -89,7 +89,11 @@ fun SshServersScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp)
+            ) {
                 Text(
                     text = "SSH Servers",
                     fontSize = 20.sp,
@@ -97,13 +101,16 @@ fun SshServersScreen(
                     color = palette.text
                 )
                 Text(
-                    text = "${servers.count { it.enabled }} active · AI can run commands on enabled servers",
+                    text = "${servers.count { it.enabled }} active · AI can run commands",
                     fontSize = 12.sp,
                     color = palette.muted
                 )
             }
             Button(
-                onClick = { addingNew = true },
+                onClick = {
+                    onDismissNotice()
+                    addingNew = true
+                },
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = palette.accent,
@@ -113,7 +120,7 @@ fun SshServersScreen(
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Add SSH", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("Add SSH", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, softWrap = false)
             }
         }
 
@@ -193,7 +200,10 @@ fun SshServersScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { editingServer = server }
+                            .clickable {
+                                onDismissNotice()
+                                editingServer = server
+                            }
                     ) {
                         Row(
                             modifier = Modifier
@@ -266,7 +276,8 @@ fun SshServersScreen(
     editingServer?.let { current ->
         SshEditSheet(
             server = current,
-            isTesting = current.id in testingServerIds,
+            testingServerIds = testingServerIds,
+            testNotice = notice,
             onTest = onTestServer,
             onSave = {
                 onSaveServer(it)
@@ -283,7 +294,8 @@ fun SshServersScreen(
     if (addingNew) {
         SshEditSheet(
             server = null,
-            isTesting = false,
+            testingServerIds = testingServerIds,
+            testNotice = notice,
             onTest = onTestServer,
             onSave = {
                 onSaveServer(it)
@@ -299,7 +311,8 @@ fun SshServersScreen(
 @Composable
 private fun SshEditSheet(
     server: SshServerRecord?,
-    isTesting: Boolean,
+    testingServerIds: Set<String>,
+    testNotice: String?,
     onTest: (SshServerRecord) -> Unit,
     onSave: (SshServerRecord) -> Unit,
     onDelete: (() -> Unit)?,
@@ -308,6 +321,8 @@ private fun SshEditSheet(
     val palette = LocalLumasPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isNew = server == null
+    val stableId = remember(server) { server?.id ?: "ssh-${UUID.randomUUID().toString().take(8)}" }
+    val isTesting = stableId in testingServerIds
 
     var name by remember(server) { mutableStateOf(server?.name ?: "") }
     var host by remember(server) { mutableStateOf(server?.host ?: "") }
@@ -322,7 +337,7 @@ private fun SshEditSheet(
 
     fun buildRecord(): SshServerRecord {
         return SshServerRecord(
-            id = server?.id ?: "ssh-${UUID.randomUUID().toString().take(8)}",
+            id = stableId,
             name = name.trim().ifEmpty { host.trim().ifEmpty { "SSH Server" } },
             host = host.trim(),
             port = portText.toIntOrNull()?.coerceIn(1, 65535) ?: 22,
@@ -478,7 +493,28 @@ private fun SshEditSheet(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                Text("Test Connection", color = palette.text)
+                Text(if (isTesting) "Testing…" else "Test Connection", color = palette.text)
+            }
+
+            if (!testNotice.isNullOrBlank()) {
+                val isErr = testNotice.contains("failed", ignoreCase = true) ||
+                    testNotice.contains("error", ignoreCase = true)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isErr) palette.danger.copy(alpha = 0.14f) else palette.accent.copy(alpha = 0.14f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isErr) palette.danger.copy(alpha = 0.5f) else palette.accent.copy(alpha = 0.5f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = testNotice,
+                        fontSize = 12.sp,
+                        color = if (isErr) palette.danger else palette.text,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
             }
 
             Row(

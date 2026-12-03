@@ -115,7 +115,8 @@ data class Conversation(
 @Serializable
 data class AppSettings(
     val userName: String = "",
-    val systemPrompt: String = "You are Lumas, a helpful, concise, and capable AI assistant.",
+    val hasCompletedOnboarding: Boolean = false,
+    val systemPrompt: String = "",
     val darkTheme: Boolean = true,
     val activeProviderId: String? = null,
     val activeModelId: String? = null

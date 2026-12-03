@@ -63,6 +63,7 @@ import com.lumas.app.ui.AppPage
 import com.lumas.app.ui.LumasViewModel
 import com.lumas.app.ui.components.LumasMark
 import com.lumas.app.ui.components.ModelPickerSheet
+import com.lumas.app.ui.components.OnboardingDialog
 import com.lumas.app.ui.components.SettingsDialog
 import com.lumas.app.ui.screens.ChatScreen
 import com.lumas.app.ui.screens.ProvidersScreen
@@ -221,10 +222,16 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
         )
     }
 
+    if (!state.settings.hasCompletedOnboarding) {
+        OnboardingDialog(
+            onComplete = { name -> viewModel.completeOnboarding(name) }
+        )
+    }
+
     if (showSettings) {
         SettingsDialog(
             settings = state.settings,
-            onSave = { name, prompt, dark -> viewModel.updateSettings(name, prompt, dark) },
+            onSave = { name, dark -> viewModel.updateSettings(name, dark) },
             onDismiss = { showSettings = false }
         )
     }

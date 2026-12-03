@@ -244,7 +244,7 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         store.saveConversations(updatedList)
 
         val effectiveSystemPrompt = buildEffectiveSystemPrompt(
-            basePrompt = state.settings.systemPrompt,
+            userName = state.settings.userName,
             sshServers = state.enabledSshServers
         )
 
@@ -261,17 +261,27 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun buildEffectiveSystemPrompt(
-        basePrompt: String,
+        userName: String,
         sshServers: List<SshServerRecord>
     ): String {
-        if (sshServers.isEmpty()) return basePrompt
-        val serverList = sshServers.joinToString("\n") { s ->
-            "- ${s.name}: ${s.username}@${s.host}:${s.port} (auth: ${s.authType.label})"
+        val userSection = if (userName.isNotBlank()) {
+            "The user's name is $userName."
+        } else {
+            ""
         }
-        return """
-            $basePrompt
 
-            ## SSH Server Access
+        val sshSection = if (sshServers.isEmpty()) {
+            """
+            ## SSH Server Access (Currently None Enabled)
+            You CAN execute commands on remote SSH servers in Lumas Android once the user adds and enables at least one SSH server.
+            Currently, no SSH servers are enabled. If the user asks you to run commands or connect to a server, let them know they can tap the SSH Servers icon (terminal >_ icon in the top bar or navigation drawer) to add a server using a Password or SSH Key Pair, and enable "Allow AI Access".
+            """.trimIndent()
+        } else {
+            val serverList = sshServers.joinToString("\n") { s ->
+                "- ${s.name}: ${s.username}@${s.host}:${s.port} (auth: ${s.authType.label})"
+            }
+            """
+            ## SSH Server Access (Active)
             You have direct SSH command execution access to the following enabled server(s):
             $serverList
 
@@ -280,8 +290,25 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
 
             Rules for SSH control:
             - Replace SERVER_NAME with the exact server name from the list above.
-            - You will automatically receive the command's stdout, stderr, and exit code in a <ssh_result> message, and you can run follow-up commands to inspect, configure, debug, or manage the server.
-            - Prefer non-interactive commands (use `-y`, `--no-pager`, etc.) and summarize results clearly using Markdown.
+            - You will automatically receive the command's stdout, stderr, and exit code in a <ssh_result> message, and you can run follow-up commands to inspect files, check logs, manage services, or deploy code.
+            - Prefer non-interactive commands (use `-y`, `--no-pager`, etc.) and never invent or guess command output.
+            """.trimIndent()
+        }
+
+        return """
+            You are Lumas, a fast, local-first Android AI assistant created by DxV Studio (https://github.com/d0x-dev) and owned by Dark (https://darkboy.pro).
+            $userSection
+
+            ## Operating Rules
+            1. Be direct, accurate, and concise. Never fabricate command outputs or capabilities.
+            2. Format responses cleanly in Markdown: use fenced code blocks with language tags (e.g. ```bash, ```kotlin), headings, bullet lists, and clickable links.
+            3. You know everything about this Lumas Android app and can guide the user on its features:
+               - **Providers & Models**: Users can add/configure OpenAI, Anthropic, Google Gemini, OpenRouter, Groq, NVIDIA NIM, DeepSeek, xAI, Together AI, Mistral, Ollama, LM Studio, or custom endpoints in the **Providers** screen (hub icon in top bar or drawer) and switch models using the model pill in the composer.
+               - **Attachments**: Users can attach screenshots/images (image icon in the composer) and links/URLs (link icon in the composer).
+               - **SSH Servers**: Users can add multiple SSH servers with Password or SSH Key Pair auth in the **SSH Servers** screen (terminal >_ icon in the top bar or drawer) so you can run commands directly.
+               - **Settings & Theme**: Users can change their name and toggle Dark/Light mode in Settings.
+
+            $sshSection
         """.trimIndent()
     }
 
@@ -525,11 +552,20 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateSettings(userName: String, systemPrompt: String, darkTheme: Boolean) {
+    fun updateSettings(userName: String, darkTheme: Boolean) {
         val updated = _settings.value.copy(
             userName = userName.trim(),
-            systemPrompt = systemPrompt.trim(),
+            hasCompletedOnboarding = true,
             darkTheme = darkTheme
+        )
+        _settings.value = updated
+        store.saveSettings(updated)
+    }
+
+    fun completeOnboarding(userName: String) {
+        val updated = _settings.value.copy(
+            userName = userName.trim(),
+            hasCompletedOnboarding = true
         )
         _settings.value = updated
         store.saveSettings(updated)
@@ -537,6 +573,6 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleTheme() {
         val current = _settings.value
-        updateSettings(current.userName, current.systemPrompt, !current.darkTheme)
+        updateSettings(current.userName, !current.darkTheme)
     }
 }

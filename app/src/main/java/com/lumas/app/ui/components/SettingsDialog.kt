@@ -3,9 +3,7 @@ package com.lumas.app.ui.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -32,12 +30,11 @@ import com.lumas.app.ui.theme.LocalLumasPalette
 @Composable
 fun SettingsDialog(
     settings: AppSettings,
-    onSave: (userName: String, systemPrompt: String, darkTheme: Boolean) -> Unit,
+    onSave: (userName: String, darkTheme: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalLumasPalette.current
     var userName by remember(settings) { mutableStateOf(settings.userName) }
-    var systemPrompt by remember(settings) { mutableStateOf(settings.systemPrompt) }
     var darkTheme by remember(settings) { mutableStateOf(settings.darkTheme) }
 
     AlertDialog(
@@ -49,11 +46,11 @@ fun SettingsDialog(
             Text("Settings", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 OutlinedTextField(
                     value = userName,
                     onValueChange = { userName = it },
-                    label = { Text("Your Name (optional)") },
+                    label = { Text("Your Name") },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -64,24 +61,6 @@ fun SettingsDialog(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                OutlinedTextField(
-                    value = systemPrompt,
-                    onValueChange = { systemPrompt = it },
-                    label = { Text("System Prompt") },
-                    minLines = 3,
-                    maxLines = 5,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = palette.accent,
-                        unfocusedBorderColor = palette.line,
-                        focusedTextColor = palette.text,
-                        unfocusedTextColor = palette.text
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(Modifier.height(2.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -110,7 +89,7 @@ fun SettingsDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(userName, systemPrompt, darkTheme)
+                    onSave(userName, darkTheme)
                     onDismiss()
                 },
                 colors = ButtonDefaults.buttonColors(

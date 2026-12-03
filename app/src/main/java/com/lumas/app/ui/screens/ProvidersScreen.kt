@@ -123,7 +123,11 @@ fun ProvidersScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp)
+            ) {
                 Text(
                     text = "Providers",
                     fontSize = 20.sp,
@@ -147,7 +151,7 @@ fun ProvidersScreen(
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Custom", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("Custom", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, softWrap = false)
             }
         }
 
