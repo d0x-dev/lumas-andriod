@@ -1,0 +1,9 @@
+name = "lumas-release-bot"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+GITHUB_OWNER = "d0x-dev"
+GITHUB_REPO = "lumas-andriod"
+GITHUB_WORKFLOW = "release-build.yml"
+GITHUB_REF = "master"
