@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Lumas</string>
+    <string name="accessibility_service_description">Allows Lumas AI to view screen content, take screenshots, open apps, and perform taps, swipes, and text input when requested.</string>
 </resources>

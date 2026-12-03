@@ -10,15 +10,20 @@ import com.lumas.app.data.Conversation
 import com.lumas.app.data.ImageAttachment
 import com.lumas.app.data.LinkAttachment
 import com.lumas.app.data.LumasStore
+import com.lumas.app.data.McpServerRecord
 import com.lumas.app.data.ModelOption
 import com.lumas.app.data.ProviderCatalog
 import com.lumas.app.data.ProviderCategory
 import com.lumas.app.data.ProviderProtocol
 import com.lumas.app.data.ProviderRecord
+import com.lumas.app.data.SkillRecord
 import com.lumas.app.data.SshExecutionLog
 import com.lumas.app.data.SshServerRecord
+import com.lumas.app.data.ToolExecutionLog
 import com.lumas.app.network.LumasAiClient
+import com.lumas.app.network.McpClient
 import com.lumas.app.network.SshClientManager
+import com.lumas.app.phone.PhoneControlManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,21 +36,29 @@ import java.util.UUID
 enum class AppPage {
     CHAT,
     PROVIDERS,
-    SSH
+    SSH,
+    MCP,
+    SKILLS,
+    SETTINGS
 }
 
 data class LumasUiState(
     val page: AppPage = AppPage.CHAT,
     val providers: List<ProviderRecord> = emptyList(),
     val sshServers: List<SshServerRecord> = emptyList(),
+    val mcpServers: List<McpServerRecord> = emptyList(),
+    val skills: List<SkillRecord> = emptyList(),
     val conversations: List<Conversation> = emptyList(),
     val activeConversationId: String? = null,
     val settings: AppSettings = AppSettings(),
     val isGenerating: Boolean = false,
     val fetchingProviderIds: Set<String> = emptySet(),
     val testingSshIds: Set<String> = emptySet(),
+    val fetchingMcpIds: Set<String> = emptySet(),
     val providerNotice: String? = null,
-    val sshNotice: String? = null
+    val sshNotice: String? = null,
+    val mcpNotice: String? = null,
+    val accessibilityEnabled: Boolean = false
 ) {
     val activeConversation: Conversation?
         get() = conversations.firstOrNull { it.id == activeConversationId }
@@ -55,6 +68,12 @@ data class LumasUiState(
 
     val enabledSshServers: List<SshServerRecord>
         get() = sshServers.filter { it.enabled }
+
+    val enabledMcpServers: List<McpServerRecord>
+        get() = mcpServers.filter { it.enabled }
+
+    val enabledSkills: List<SkillRecord>
+        get() = skills.filter { it.enabled }
 
     val availableModels: List<ModelOption>
         get() = enabledProviders.flatMap { provider ->
@@ -89,18 +108,25 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
     private val store = LumasStore(application)
     private val aiClient = LumasAiClient()
     private val sshManager = SshClientManager()
+    private val mcpClient = McpClient()
+    private val phoneManager = PhoneControlManager(application)
 
     private val _page = MutableStateFlow(AppPage.CHAT)
     private val _providers = MutableStateFlow(store.loadProviders())
     private val _sshServers = MutableStateFlow(store.loadSshServers())
+    private val _mcpServers = MutableStateFlow(store.loadMcpServers())
+    private val _skills = MutableStateFlow(store.loadSkills())
     private val _conversations = MutableStateFlow(store.loadConversations())
     private val _activeConversationId = MutableStateFlow<String?>(null)
     private val _settings = MutableStateFlow(store.loadSettings())
     private val _isGenerating = MutableStateFlow(false)
     private val _fetchingProviderIds = MutableStateFlow<Set<String>>(emptySet())
     private val _testingSshIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _fetchingMcpIds = MutableStateFlow<Set<String>>(emptySet())
     private val _providerNotice = MutableStateFlow<String?>(null)
     private val _sshNotice = MutableStateFlow<String?>(null)
+    private val _mcpNotice = MutableStateFlow<String?>(null)
+    private val _accessibilityEnabled = MutableStateFlow(phoneManager.isAccessibilityEnabled())
 
     private var activeCall: Call? = null
     private var generationCancelled = false
@@ -109,32 +135,51 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         _page,
         _providers,
         _sshServers,
+        _mcpServers,
+        _skills,
         _conversations,
         _activeConversationId,
         _settings,
         _isGenerating,
         _fetchingProviderIds,
         _testingSshIds,
+        _fetchingMcpIds,
         _providerNotice,
-        _sshNotice
+        _sshNotice,
+        _mcpNotice,
+        _accessibilityEnabled
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         LumasUiState(
             page = values[0] as AppPage,
             providers = values[1] as List<ProviderRecord>,
             sshServers = values[2] as List<SshServerRecord>,
-            conversations = values[3] as List<Conversation>,
-            activeConversationId = values[4] as String?,
-            settings = values[5] as AppSettings,
-            isGenerating = values[6] as Boolean,
-            fetchingProviderIds = values[7] as Set<String>,
-            testingSshIds = values[8] as Set<String>,
-            providerNotice = values[9] as String?,
-            sshNotice = values[10] as String?
+            mcpServers = values[3] as List<McpServerRecord>,
+            skills = values[4] as List<SkillRecord>,
+            conversations = values[5] as List<Conversation>,
+            activeConversationId = values[6] as String?,
+            settings = values[7] as AppSettings,
+            isGenerating = values[8] as Boolean,
+            fetchingProviderIds = values[9] as Set<String>,
+            testingSshIds = values[10] as Set<String>,
+            fetchingMcpIds = values[11] as Set<String>,
+            providerNotice = values[12] as String?,
+            sshNotice = values[13] as String?,
+            mcpNotice = values[14] as String?,
+            accessibilityEnabled = values[15] as Boolean
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LumasUiState())
 
+    fun refreshAccessibilityStatus() {
+        _accessibilityEnabled.value = phoneManager.isAccessibilityEnabled()
+    }
+
+    fun openAccessibilitySettings() {
+        phoneManager.openAccessibilitySettings()
+    }
+
     fun navigateTo(page: AppPage) {
+        refreshAccessibilityStatus()
         _page.value = page
     }
 
@@ -144,6 +189,10 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSshNotice() {
         _sshNotice.value = null
+    }
+
+    fun clearMcpNotice() {
+        _mcpNotice.value = null
     }
 
     fun newChat() {
@@ -246,7 +295,10 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
 
         val effectiveSystemPrompt = buildEffectiveSystemPrompt(
             userName = state.settings.userName,
-            sshServers = state.enabledSshServers
+            sshServers = state.enabledSshServers,
+            mcpServers = state.enabledMcpServers,
+            skills = state.enabledSkills,
+            accessibilityEnabled = phoneManager.isAccessibilityEnabled()
         )
 
         runModelTurn(
@@ -256,26 +308,23 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
             modelId = modelOption.modelId,
             requestMessages = historyForRequest,
             systemPrompt = effectiveSystemPrompt,
-            sshServers = state.enabledSshServers,
             step = 0
         )
     }
 
     private fun buildEffectiveSystemPrompt(
         userName: String,
-        sshServers: List<SshServerRecord>
+        sshServers: List<SshServerRecord>,
+        mcpServers: List<McpServerRecord>,
+        skills: List<SkillRecord>,
+        accessibilityEnabled: Boolean
     ): String {
-        val userSection = if (userName.isNotBlank()) {
-            "The user's name is $userName."
-        } else {
-            ""
-        }
+        val userSection = if (userName.isNotBlank()) "The user's name is $userName." else ""
 
         val sshSection = if (sshServers.isEmpty()) {
             """
-            ## SSH Server Access (Currently None Enabled)
-            You CAN execute commands on remote SSH servers in Lumas Android once the user adds and enables at least one SSH server.
-            Currently, no SSH servers are enabled. If the user asks you to run commands or connect to a server, let them know they can tap the SSH Servers icon (terminal >_ icon in the top bar or navigation drawer) to add a server using a Password or SSH Key Pair, and enable "Allow AI Access".
+            ## SSH Server Access (None Enabled)
+            You CAN execute commands on remote SSH servers once the user adds and enables an SSH server in **Settings -> SSH Servers**.
             """.trimIndent()
         } else {
             val serverList = sshServers.joinToString("\n") { s ->
@@ -283,38 +332,73 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
             }
             """
             ## SSH Server Access (Active)
-            You have direct SSH command execution access to the following enabled server(s):
+            Enabled SSH servers:
             $serverList
-
-            To execute a shell command on any of these servers, include an XML tag in your response:
-            <ssh_exec server="SERVER_NAME">command to run</ssh_exec>
-
-            Rules for SSH control:
-            - Replace SERVER_NAME with the exact server name from the list above.
-            - You will automatically receive the command's stdout, stderr, and exit code in a <ssh_result> message, and you can run follow-up commands to inspect files, check logs, manage services, or deploy code.
-            - Prefer non-interactive commands (use `-y`, `--no-pager`, etc.) and never invent or guess command output.
+            Run commands using: <ssh_exec server="SERVER_NAME">command to run</ssh_exec>
             """.trimIndent()
         }
 
+        val mcpSection = if (mcpServers.isEmpty()) {
+            """
+            ## MCP Servers (None Enabled)
+            Users can add HTTP/JSON-RPC MCP servers in **Settings -> MCP Servers**, or you can add/manage them via `<mcp_action>`.
+            """.trimIndent()
+        } else {
+            val mcpList = mcpServers.joinToString("\n") { m ->
+                val tools = if (m.cachedTools.isEmpty()) "(no cached tools — run fetch_tools)"
+                else m.cachedTools.joinToString(", ") { it.name }
+                "- ${m.name} (${m.url}): tools=[$tools]"
+            }
+            """
+            ## MCP Servers (Active)
+            Enabled MCP servers:
+            $mcpList
+            Call any MCP tool using: <mcp_call server="SERVER_NAME" tool="TOOL_NAME">{"arg":"value"}</mcp_call>
+            """.trimIndent()
+        }
+
+        val skillsSection = if (skills.isEmpty()) {
+            ""
+        } else {
+            val activeSkillsText = skills.joinToString("\n\n") { sk ->
+                "### Skill: ${sk.name}\n${sk.description}\n${sk.instructions}".trim()
+            }
+            "## Active Skills\n$activeSkillsText"
+        }
+
+        val phoneSection = """
+            ## Phone Control & Accessibility (${if (accessibilityEnabled) "ENABLED" else "NOT ENABLED"})
+            You can inspect and control the user's Android phone using `<phone_action>`:
+            - `<phone_action action="open_app" target="APP_NAME_OR_PACKAGE" />` — open any installed app (works even without Accessibility)
+            - `<phone_action action="list_apps" />` — list installed apps
+            - `<phone_action action="screenshot" />` — take a live screenshot + read screen UI hierarchy (requires Accessibility)
+            - `<phone_action action="screen_tree" />` — inspect current screen UI elements and coordinates (requires Accessibility)
+            - `<phone_action action="tap" x="540" y="1200" />` — tap coordinates
+            - `<phone_action action="swipe" x1="500" y1="1500" x2="500" y2="500" />` — swipe/scroll
+            - `<phone_action action="type" text="hello" />` — type text into focused input
+            - `<phone_action action="back" />` / `home` / `recents` / `notifications`
+            ${if (!accessibilityEnabled) "Note: Accessibility is currently NOT enabled. If screenshot/tap/type is needed, instruct the user to enable it in **Settings -> Phone Control & Accessibility**." else ""}
+        """.trimIndent()
+
         return """
-            You are Lumas, a fast, local-first Android AI assistant created by DxV Studio (https://github.com/d0x-dev) and owned by Dark (https://darkboy.pro).
+            You are Lumas, a fast, local-first Android AI agent created by DxV Studio (https://github.com/d0x-dev) and owned by Dark (https://darkboy.pro).
             $userSection
 
             ## Operating Rules
-            1. Be direct, accurate, and concise. Never fabricate command outputs or capabilities.
-            2. Format responses cleanly in Markdown: use fenced code blocks with language tags (e.g. ```bash, ```kotlin), headings, bullet lists, and clickable links.
-            3. You know everything about this Lumas Android app and can guide the user on its features:
-               - **Providers & Models**: Users can add/configure OpenAI, Anthropic, Google Gemini, OpenRouter, Groq, NVIDIA NIM, DeepSeek, xAI, Together AI, Mistral, Ollama, LM Studio, or custom endpoints in the **Providers** screen (hub icon in top bar or drawer) and switch models using the model pill in the composer.
-               - **Attachments**: Users can attach screenshots/images (image icon in the composer) and links/URLs (link icon in the composer).
-               - **SSH Servers**: Users can add multiple SSH servers with Password or SSH Key Pair auth in the **SSH Servers** screen (terminal >_ icon in the top bar or drawer) so you can run commands directly.
-               - **Settings & Theme**: Users can change their name and toggle Dark/Light mode in Settings.
+            1. Be direct, accurate, and concise. Never fabricate command or tool outputs.
+            2. Format responses cleanly in Markdown (fenced code blocks with language tags, headings, bullet lists, clickable links).
+            3. You have full knowledge and management control over Lumas Android's Settings, Providers, SSH Servers, MCP Servers, Skills, and Phone Control:
+               - `<provider_action action="list|add|test|fetch_models|add_model|remove_model|delete" provider="..." protocol="OPENAI|ANTHROPIC|GEMINI" base_url="..." api_key="..." model="..." />`
+               - `<skill_action action="list|add|update|delete|toggle" name="..." description="..." instructions="..." enabled="true|false" />`
+               - `<mcp_action action="list|add|fetch_tools|delete|toggle" name="..." url="..." auth="..." enabled="true|false" />`
 
-            ## Provider & Model Management Tool
-            You can inspect, add, test, and manage AI providers and their models directly using:
-            <provider_action action="list|add|test|fetch_models|add_model|remove_model|delete" provider="NAME_OR_ID" protocol="OPENAI|ANTHROPIC|GEMINI" base_url="URL" api_key="KEY" model="MODEL_ID" />
-            - When adding or testing a provider while an SSH server is connected, you can also test the endpoint from the SSH server using `<ssh_exec>` first if it's a local/self-hosted URL, or use `action="test"` to verify it.
+            $phoneSection
 
             $sshSection
+
+            $mcpSection
+
+            $skillsSection
         """.trimIndent()
     }
 
@@ -325,7 +409,6 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         modelId: String,
         requestMessages: List<ChatMessage>,
         systemPrompt: String,
-        sshServers: List<SshServerRecord>,
         step: Int
     ) {
         if (generationCancelled) {
@@ -346,43 +429,89 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
             onComplete = {
                 activeCall = null
                 val turnText = turnBuffer.toString()
-                val commands = parseSshCommands(turnText)
-                val providerActions = parseProviderActions(turnText)
-                if (!generationCancelled && (commands.isNotEmpty() || providerActions.isNotEmpty()) && step < 6) {
+                val sshCommands = parseSshCommands(turnText)
+                val mcpCalls = parseMcpCalls(turnText)
+                val providerActions = parseSelfClosingTags(turnText, "provider_action")
+                val skillActions = parseSelfClosingTags(turnText, "skill_action")
+                val mcpActions = parseSelfClosingTags(turnText, "mcp_action")
+                val phoneActions = parseSelfClosingTags(turnText, "phone_action")
+
+                val hasAnyTool = sshCommands.isNotEmpty() ||
+                    mcpCalls.isNotEmpty() ||
+                    providerActions.isNotEmpty() ||
+                    skillActions.isNotEmpty() ||
+                    mcpActions.isNotEmpty() ||
+                    phoneActions.isNotEmpty()
+
+                if (!generationCancelled && hasAnyTool && step < 8) {
                     viewModelScope.launch {
                         val resultParts = mutableListOf<String>()
+                        val resultImages = mutableListOf<ImageAttachment>()
+                        val sshServers = _sshServers.value.filter { it.enabled }
 
-                        if (commands.isNotEmpty() && sshServers.isNotEmpty()) {
-                            for ((serverName, cmd) in commands) {
-                                if (generationCancelled) break
-                                val target = sshServers.firstOrNull {
-                                    it.name.equals(serverName, ignoreCase = true)
-                                } ?: sshServers.first()
-                                val logId = UUID.randomUUID().toString()
-                                val runningLog = SshExecutionLog(
-                                    id = logId,
-                                    serverName = target.name,
-                                    command = cmd,
-                                    output = "",
-                                    exitCode = 0,
-                                    isRunning = true
-                                )
-                                appendSshLog(convId, assistantMessageId, runningLog)
-                                val finished = sshManager.executeCommand(target, cmd).copy(
-                                    id = logId,
-                                    isRunning = false
-                                )
-                                updateSshLog(convId, assistantMessageId, finished)
-                                resultParts.add(
-                                    "<ssh_result server=\"${finished.serverName}\" exit_code=\"${finished.exitCode}\">\n${finished.output}\n</ssh_result>"
-                                )
+                        for ((serverName, cmd) in sshCommands) {
+                            if (generationCancelled) break
+                            if (sshServers.isEmpty()) {
+                                resultParts.add("<ssh_result>No SSH servers enabled.</ssh_result>")
+                                continue
                             }
+                            val target = sshServers.firstOrNull {
+                                it.name.equals(serverName, ignoreCase = true)
+                            } ?: sshServers.first()
+                            val logId = UUID.randomUUID().toString()
+                            appendSshLog(
+                                convId,
+                                assistantMessageId,
+                                SshExecutionLog(logId, target.name, cmd, "", 0, isRunning = true)
+                            )
+                            val finished = sshManager.executeCommand(target, cmd).copy(id = logId, isRunning = false)
+                            updateSshLog(convId, assistantMessageId, finished)
+                            resultParts.add("<ssh_result server=\"${finished.serverName}\" exit_code=\"${finished.exitCode}\">\n${finished.output}\n</ssh_result>")
+                        }
+
+                        for ((serverName, toolName, argsJson) in mcpCalls) {
+                            if (generationCancelled) break
+                            val target = _mcpServers.value.firstOrNull {
+                                it.enabled && it.name.equals(serverName, ignoreCase = true)
+                            } ?: _mcpServers.value.firstOrNull { it.enabled }
+                            val logId = UUID.randomUUID().toString()
+                            appendToolLog(convId, assistantMessageId, ToolExecutionLog(logId, "MCP", "$serverName · $toolName", "", isRunning = true))
+                            val resText = if (target == null) {
+                                "MCP server not found or disabled: $serverName"
+                            } else {
+                                mcpClient.callTool(target, toolName, argsJson).getOrElse { "MCP Error: ${it.message}" }
+                            }
+                            updateToolLog(convId, assistantMessageId, ToolExecutionLog(logId, "MCP", "$serverName · $toolName", resText, isError = target == null, isRunning = false))
+                            resultParts.add("<mcp_result server=\"$serverName\" tool=\"$toolName\">\n$resText\n</mcp_result>")
+                        }
+
+                        for (attrs in phoneActions) {
+                            if (generationCancelled) break
+                            val actionName = attrs["action"].orEmpty()
+                            val logId = UUID.randomUUID().toString()
+                            appendToolLog(convId, assistantMessageId, ToolExecutionLog(logId, "Phone", actionName, "", isRunning = true))
+                            val res = phoneManager.executeAction(attrs)
+                            if (res.screenshot != null) resultImages.add(res.screenshot)
+                            updateToolLog(convId, assistantMessageId, ToolExecutionLog(logId, "Phone", actionName, res.text, isError = res.isError, isRunning = false))
+                            resultParts.add("<phone_result action=\"$actionName\">\n${res.text}\n</phone_result>")
                         }
 
                         for (attrs in providerActions) {
                             if (generationCancelled) break
-                            val actionOut = executeProviderAction(attrs, sshServers)
-                            resultParts.add("<provider_result>\n$actionOut\n</provider_result>")
+                            val out = executeProviderAction(attrs, sshServers)
+                            resultParts.add("<provider_result>\n$out\n</provider_result>")
+                        }
+
+                        for (attrs in skillActions) {
+                            if (generationCancelled) break
+                            val out = executeSkillAction(attrs)
+                            resultParts.add("<skill_result>\n$out\n</skill_result>")
+                        }
+
+                        for (attrs in mcpActions) {
+                            if (generationCancelled) break
+                            val out = executeMcpAction(attrs)
+                            resultParts.add("<mcp_manage_result>\n$out\n</mcp_manage_result>")
                         }
 
                         if (generationCancelled || resultParts.isEmpty()) {
@@ -391,10 +520,22 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                             return@launch
                         }
 
-                        val resultText = resultParts.joinToString("\n\n")
                         val nextMessages = requestMessages +
                             ChatMessage(id = UUID.randomUUID().toString(), role = ChatRole.ASSISTANT, content = turnText) +
-                            ChatMessage(id = UUID.randomUUID().toString(), role = ChatRole.USER, content = resultText)
+                            ChatMessage(
+                                id = UUID.randomUUID().toString(),
+                                role = ChatRole.USER,
+                                content = resultParts.joinToString("\n\n"),
+                                images = resultImages
+                            )
+
+                        val refreshedPrompt = buildEffectiveSystemPrompt(
+                            userName = _settings.value.userName,
+                            sshServers = _sshServers.value.filter { it.enabled },
+                            mcpServers = _mcpServers.value.filter { it.enabled },
+                            skills = _skills.value.filter { it.enabled },
+                            accessibilityEnabled = phoneManager.isAccessibilityEnabled()
+                        )
 
                         appendAssistantDelta(convId, assistantMessageId, "\n\n", "")
                         runModelTurn(
@@ -403,8 +544,7 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                             provider = provider,
                             modelId = modelId,
                             requestMessages = nextMessages,
-                            systemPrompt = systemPrompt,
-                            sshServers = sshServers,
+                            systemPrompt = refreshedPrompt,
                             step = step + 1
                         )
                     }
@@ -431,8 +571,22 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         }.toList()
     }
 
-    private fun parseProviderActions(text: String): List<Map<String, String>> {
-        val tagRegex = Regex("""<provider_action\b([^>]*)/?>""")
+    private fun parseMcpCalls(text: String): List<Triple<String, String, String>> {
+        val regex = Regex("""<mcp_call\b([^>]*)>(.*?)</mcp_call>""", RegexOption.DOT_MATCHES_ALL)
+        val attrRegex = Regex("""(\w+)\s*=\s*["']([^"']*)["']""")
+        return regex.findAll(text).mapNotNull { match ->
+            val attrs = attrRegex.findAll(match.groupValues[1]).associate {
+                it.groupValues[1].lowercase() to it.groupValues[2]
+            }
+            val server = attrs["server"].orEmpty().trim()
+            val tool = attrs["tool"].orEmpty().trim()
+            val body = match.groupValues[2].trim()
+            if (tool.isNotEmpty()) Triple(server, tool, body) else null
+        }.toList()
+    }
+
+    private fun parseSelfClosingTags(text: String, tagName: String): List<Map<String, String>> {
+        val tagRegex = Regex("""<$tagName\b([^>]*)/?>""")
         val attrRegex = Regex("""(\w+)\s*=\s*["']([^"']*)["']""")
         return tagRegex.findAll(text).map { match ->
             attrRegex.findAll(match.groupValues[1]).associate {
@@ -463,7 +617,6 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                 val models = (listOf(p.modelId) + p.cachedModels).filter { it.isNotBlank() }.distinct()
                 "- ${p.name} (id=${p.id}, enabled=${p.enabled}, protocol=${p.protocol.name}, url=${p.baseUrl}, models=${models.take(10).joinToString(",")})"
             }
-
             "add" -> {
                 val name = providerKey.ifEmpty { "Custom Provider" }
                 val proto = runCatching {
@@ -490,7 +643,7 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                 val sshCheck = if (sshServers.isNotEmpty()) {
                     val cmd = "curl -sS -m 5 -o /dev/null -w \"HTTP %{http_code}\" \"${baseUrl.trimEnd('/')}/models\""
                     val log = sshManager.executeCommand(sshServers.first(), cmd, timeoutMs = 10_000)
-                    " | SSH check (${sshServers.first().name}): ${log.output}"
+                    " | SSH (${sshServers.first().name}): ${log.output}"
                 } else ""
                 val directTest = aiClient.testProvider(newRecord)
                 saveProvider(newRecord)
@@ -499,7 +652,6 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                     onFailure = { "Added ${newRecord.name} (direct test: ${it.message})$sshCheck" }
                 )
             }
-
             "test" -> {
                 val p = findProvider() ?: return "Provider not found: $providerKey"
                 val sshCheck = if (sshServers.isNotEmpty()) {
@@ -513,7 +665,6 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                     onFailure = { "Direct failed: ${it.message}" }
                 )
             }
-
             "fetch_models" -> {
                 val p = findProvider() ?: return "Provider not found: $providerKey"
                 aiClient.fetchModels(p).fold(
@@ -524,29 +675,133 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                     onFailure = { "Failed to fetch models for ${p.name}: ${it.message}" }
                 )
             }
-
             "add_model" -> {
                 val p = findProvider() ?: return "Provider not found: $providerKey"
                 if (modelId.isEmpty()) return "model is required"
                 addModelToProvider(p.id, modelId)
                 "Added model '$modelId' to ${p.name}"
             }
-
             "remove_model" -> {
                 val p = findProvider() ?: return "Provider not found: $providerKey"
                 if (modelId.isEmpty()) return "model is required"
                 removeModelFromProvider(p.id, modelId)
                 "Removed model '$modelId' from ${p.name}"
             }
-
             "delete" -> {
                 val p = findProvider() ?: return "Provider not found: $providerKey"
                 if (p.category != ProviderCategory.CUSTOM) return "Only custom providers can be deleted"
                 removeProvider(p.id)
                 "Deleted custom provider ${p.name}"
             }
-
             else -> "Unknown provider_action: $action"
+        }
+    }
+
+    private fun executeSkillAction(attrs: Map<String, String>): String {
+        val action = attrs["action"].orEmpty().lowercase()
+        val name = attrs["name"].orEmpty().trim()
+        val desc = attrs["description"].orEmpty().trim()
+        val instructions = attrs["instructions"].orEmpty().trim()
+        val enabled = attrs["enabled"]?.toBooleanStrictOrNull()
+
+        return when (action) {
+            "list" -> if (_skills.value.isEmpty()) "No skills configured."
+            else _skills.value.joinToString("\n") { "- ${it.name} (enabled=${it.enabled}): ${it.description}" }
+
+            "add", "update" -> {
+                if (name.isEmpty()) return "Skill name is required."
+                val existing = _skills.value.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                val record = SkillRecord(
+                    id = existing?.id ?: "skill-${UUID.randomUUID().toString().take(8)}",
+                    name = name,
+                    description = desc.ifEmpty { existing?.description.orEmpty() },
+                    instructions = instructions.ifEmpty { existing?.instructions.orEmpty() },
+                    enabled = enabled ?: existing?.enabled ?: true
+                )
+                saveSkill(record)
+                "${if (existing == null) "Added" else "Updated"} skill '${record.name}'."
+            }
+
+            "toggle" -> {
+                val existing = _skills.value.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                    ?: return "Skill not found: $name"
+                val next = existing.copy(enabled = enabled ?: !existing.enabled)
+                saveSkill(next)
+                "Skill '${next.name}' is now ${if (next.enabled) "enabled" else "disabled"}."
+            }
+
+            "delete" -> {
+                val existing = _skills.value.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                    ?: return "Skill not found: $name"
+                removeSkill(existing.id)
+                "Deleted skill '${existing.name}'."
+            }
+
+            else -> "Unknown skill_action: $action"
+        }
+    }
+
+    private suspend fun executeMcpAction(attrs: Map<String, String>): String {
+        val action = attrs["action"].orEmpty().lowercase()
+        val name = attrs["name"].orEmpty().trim()
+        val url = attrs["url"].orEmpty().trim()
+        val auth = attrs["auth"].orEmpty().trim()
+        val enabled = attrs["enabled"]?.toBooleanStrictOrNull()
+
+        fun findMcp() = _mcpServers.value.firstOrNull {
+            it.name.equals(name, ignoreCase = true) || it.id.equals(name, ignoreCase = true)
+        }
+
+        return when (action) {
+            "list" -> if (_mcpServers.value.isEmpty()) "No MCP servers configured."
+            else _mcpServers.value.joinToString("\n") { "- ${it.name} (${it.url}, enabled=${it.enabled}, tools=${it.cachedTools.size})" }
+
+            "add" -> {
+                if (url.isEmpty()) return "MCP server url is required."
+                val record = McpServerRecord(
+                    id = "mcp-${UUID.randomUUID().toString().take(8)}",
+                    name = name.ifEmpty { "MCP Server" },
+                    url = url,
+                    authHeader = auth,
+                    enabled = enabled ?: true
+                )
+                val toolsRes = mcpClient.listTools(record)
+                val finalRecord = toolsRes.fold(
+                    onSuccess = { tools -> record.copy(cachedTools = tools) },
+                    onFailure = { record }
+                )
+                saveMcpServer(finalRecord)
+                toolsRes.fold(
+                    onSuccess = { tools -> "Added MCP server '${finalRecord.name}' with ${tools.size} tools." },
+                    onFailure = { "Added MCP server '${finalRecord.name}' (tool discovery failed: ${it.message})." }
+                )
+            }
+
+            "fetch_tools" -> {
+                val existing = findMcp() ?: return "MCP server not found: $name"
+                mcpClient.listTools(existing).fold(
+                    onSuccess = { tools ->
+                        saveMcpServer(existing.copy(cachedTools = tools))
+                        "Fetched ${tools.size} tools from ${existing.name}: ${tools.joinToString(", ") { it.name }}"
+                    },
+                    onFailure = { "Failed to fetch tools from ${existing.name}: ${it.message}" }
+                )
+            }
+
+            "toggle" -> {
+                val existing = findMcp() ?: return "MCP server not found: $name"
+                val next = existing.copy(enabled = enabled ?: !existing.enabled)
+                saveMcpServer(next)
+                "MCP server '${next.name}' is now ${if (next.enabled) "enabled" else "disabled"}."
+            }
+
+            "delete" -> {
+                val existing = findMcp() ?: return "MCP server not found: $name"
+                removeMcpServer(existing.id)
+                "Deleted MCP server '${existing.name}'."
+            }
+
+            else -> "Unknown mcp_action: $action"
         }
     }
 
@@ -583,8 +838,7 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
             if (conv.id != convId) conv
             else conv.copy(
                 messages = conv.messages.map { msg ->
-                    if (msg.id != messageId) msg
-                    else msg.copy(sshLogs = msg.sshLogs + log)
+                    if (msg.id != messageId) msg else msg.copy(sshLogs = msg.sshLogs + log)
                 }
             )
         }
@@ -596,11 +850,30 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
             else conv.copy(
                 messages = conv.messages.map { msg ->
                     if (msg.id != messageId) msg
-                    else msg.copy(
-                        sshLogs = msg.sshLogs.map { existing ->
-                            if (existing.id == log.id) log else existing
-                        }
-                    )
+                    else msg.copy(sshLogs = msg.sshLogs.map { if (it.id == log.id) log else it })
+                }
+            )
+        }
+    }
+
+    private fun appendToolLog(convId: String, messageId: String, log: ToolExecutionLog) {
+        _conversations.value = _conversations.value.map { conv ->
+            if (conv.id != convId) conv
+            else conv.copy(
+                messages = conv.messages.map { msg ->
+                    if (msg.id != messageId) msg else msg.copy(toolLogs = msg.toolLogs + log)
+                }
+            )
+        }
+    }
+
+    private fun updateToolLog(convId: String, messageId: String, log: ToolExecutionLog) {
+        _conversations.value = _conversations.value.map { conv ->
+            if (conv.id != convId) conv
+            else conv.copy(
+                messages = conv.messages.map { msg ->
+                    if (msg.id != messageId) msg
+                    else msg.copy(toolLogs = msg.toolLogs.map { if (it.id == log.id) log else it })
                 }
             )
         }
@@ -611,8 +884,7 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
             if (conv.id != convId) conv
             else conv.copy(
                 messages = conv.messages.map { msg ->
-                    if (msg.id != messageId) msg
-                    else msg.copy(error = errorText)
+                    if (msg.id != messageId) msg else msg.copy(error = errorText)
                 }
             )
         }
@@ -772,6 +1044,56 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                 _sshNotice.value = "SSH test failed (${server.name}): ${err.message}"
             }
             _testingSshIds.value = _testingSshIds.value - server.id
+        }
+    }
+
+    fun saveSkill(record: SkillRecord) {
+        val exists = _skills.value.any { it.id == record.id }
+        val updated = if (exists) {
+            _skills.value.map { if (it.id == record.id) record else it }
+        } else {
+            _skills.value + record
+        }
+        _skills.value = updated
+        store.saveSkills(updated)
+    }
+
+    fun removeSkill(id: String) {
+        val updated = _skills.value.filterNot { it.id == id }
+        _skills.value = updated
+        store.saveSkills(updated)
+    }
+
+    fun saveMcpServer(record: McpServerRecord) {
+        val exists = _mcpServers.value.any { it.id == record.id }
+        val updated = if (exists) {
+            _mcpServers.value.map { if (it.id == record.id) record else it }
+        } else {
+            _mcpServers.value + record
+        }
+        _mcpServers.value = updated
+        store.saveMcpServers(updated)
+    }
+
+    fun removeMcpServer(id: String) {
+        val updated = _mcpServers.value.filterNot { it.id == id }
+        _mcpServers.value = updated
+        store.saveMcpServers(updated)
+    }
+
+    fun fetchMcpTools(server: McpServerRecord) {
+        if (server.id in _fetchingMcpIds.value) return
+        _fetchingMcpIds.value = _fetchingMcpIds.value + server.id
+        _mcpNotice.value = null
+
+        viewModelScope.launch {
+            mcpClient.listTools(server).onSuccess { tools ->
+                saveMcpServer(server.copy(cachedTools = tools))
+                _mcpNotice.value = "Fetched ${tools.size} tools from ${server.name}"
+            }.onFailure { err ->
+                _mcpNotice.value = "MCP fetch failed (${server.name}): ${err.message}"
+            }
+            _fetchingMcpIds.value = _fetchingMcpIds.value - server.id
         }
     }
 

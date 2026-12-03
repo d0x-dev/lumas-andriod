@@ -91,6 +91,7 @@ import com.lumas.app.data.ImageAttachment
 import com.lumas.app.data.LinkAttachment
 import com.lumas.app.data.ModelOption
 import com.lumas.app.data.SshExecutionLog
+import com.lumas.app.data.ToolExecutionLog
 import com.lumas.app.ui.components.LumasMark
 import com.lumas.app.ui.components.MarkdownText
 import com.lumas.app.ui.theme.LocalLumasPalette
@@ -553,6 +554,17 @@ private fun MessageBubble(
                 }
             }
 
+            if (message.toolLogs.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    message.toolLogs.forEach { tlog ->
+                        ToolLogCard(log = tlog)
+                    }
+                }
+            }
+
             val visibleContent = remember(message.content) {
                 stripSshExecTags(message.content)
             }
@@ -561,7 +573,7 @@ private fun MessageBubble(
                 SelectionContainer {
                     MarkdownText(markdown = visibleContent)
                 }
-            } else if (isStreaming && message.error == null && message.sshLogs.none { it.isRunning }) {
+            } else if (isStreaming && message.error == null && message.sshLogs.none { it.isRunning } && message.toolLogs.none { it.isRunning }) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -753,17 +765,101 @@ private fun SshLogCard(log: SshExecutionLog) {
     }
 }
 
+@Composable
+private fun ToolLogCard(log: ToolExecutionLog) {
+    val palette = LocalLumasPalette.current
+    var expanded by remember(log.id) { mutableStateOf(true) }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = palette.sidebar,
+        border = BorderStroke(
+            1.dp,
+            when {
+                log.isRunning -> palette.accent.copy(alpha = 0.7f)
+                log.isError -> palette.warning.copy(alpha = 0.6f)
+                else -> palette.accent.copy(alpha = 0.45f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (log.isRunning) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Hub,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Text(
+                        text = "${log.kind} · ${log.title}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textSoft
+                    )
+                }
+                Text(
+                    text = if (log.isRunning) "Running…" else if (log.isError) "Error" else "Done",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (log.isError) palette.warning else palette.accent
+                )
+            }
+            AnimatedVisibility(visible = expanded && !log.isRunning && log.output.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = palette.app,
+                    border = BorderStroke(1.dp, palette.line),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = log.output,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.textSoft,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 private val sshExecFullRegex = Regex("""<ssh_exec(?:\s+server=["'][^"']*["'])?\s*>.*?</ssh_exec>""", RegexOption.DOT_MATCHES_ALL)
 private val sshExecPartialRegex = Regex("""<ssh_exec\b[^>]*>.*$""", RegexOption.DOT_MATCHES_ALL)
-private val providerActionRegex = Regex("""<provider_action\b[^>]*?/?>""")
-private val providerActionPartialRegex = Regex("""<provider_action\b[^>]*$""")
+private val mcpCallFullRegex = Regex("""<mcp_call\b[^>]*>.*?</mcp_call>""", RegexOption.DOT_MATCHES_ALL)
+private val mcpCallPartialRegex = Regex("""<mcp_call\b[^>]*>.*$""", RegexOption.DOT_MATCHES_ALL)
+private val selfClosingToolRegex = Regex("""<(?:provider_action|skill_action|mcp_action|phone_action)\b[^>]*?/?>""")
+private val selfClosingPartialRegex = Regex("""<(?:provider_action|skill_action|mcp_action|phone_action)\b[^>]*$""")
 
 private fun stripSshExecTags(content: String): String {
     return content
         .replace(sshExecFullRegex, "")
         .replace(sshExecPartialRegex, "")
-        .replace(providerActionRegex, "")
-        .replace(providerActionPartialRegex, "")
+        .replace(mcpCallFullRegex, "")
+        .replace(mcpCallPartialRegex, "")
+        .replace(selfClosingToolRegex, "")
+        .replace(selfClosingPartialRegex, "")
         .replace(Regex("""\n{3,}"""), "\n\n")
         .trim()
 }

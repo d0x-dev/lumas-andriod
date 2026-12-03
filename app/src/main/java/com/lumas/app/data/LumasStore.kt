@@ -16,6 +16,8 @@ class LumasStore(context: Context) {
     private val conversationsFile = File(context.filesDir, "conversations.json")
     private val settingsFile = File(context.filesDir, "settings.json")
     private val sshServersFile = File(context.filesDir, "ssh_servers.json")
+    private val skillsFile = File(context.filesDir, "skills.json")
+    private val mcpServersFile = File(context.filesDir, "mcp_servers.json")
 
     fun loadProviders(): List<ProviderRecord> {
         if (!providersFile.exists()) {
@@ -76,6 +78,32 @@ class LumasStore(context: Context) {
     fun saveSshServers(servers: List<SshServerRecord>) {
         runCatching {
             sshServersFile.writeText(json.encodeToString(servers))
+        }
+    }
+
+    fun loadSkills(): List<SkillRecord> {
+        if (!skillsFile.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<SkillRecord>>(skillsFile.readText())
+        }.getOrElse { emptyList() }
+    }
+
+    fun saveSkills(skills: List<SkillRecord>) {
+        runCatching {
+            skillsFile.writeText(json.encodeToString(skills))
+        }
+    }
+
+    fun loadMcpServers(): List<McpServerRecord> {
+        if (!mcpServersFile.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<McpServerRecord>>(mcpServersFile.readText())
+        }.getOrElse { emptyList() }
+    }
+
+    fun saveMcpServers(servers: List<McpServerRecord>) {
+        runCatching {
+            mcpServersFile.writeText(json.encodeToString(servers))
         }
     }
 }

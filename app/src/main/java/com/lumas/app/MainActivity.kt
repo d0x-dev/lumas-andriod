@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,10 +23,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
@@ -44,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +58,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lumas.app.data.Conversation
@@ -64,9 +69,11 @@ import com.lumas.app.ui.LumasViewModel
 import com.lumas.app.ui.components.LumasMark
 import com.lumas.app.ui.components.ModelPickerSheet
 import com.lumas.app.ui.components.OnboardingDialog
-import com.lumas.app.ui.components.SettingsDialog
 import com.lumas.app.ui.screens.ChatScreen
+import com.lumas.app.ui.screens.McpServersScreen
 import com.lumas.app.ui.screens.ProvidersScreen
+import com.lumas.app.ui.screens.SettingsScreen
+import com.lumas.app.ui.screens.SkillsScreen
 import com.lumas.app.ui.screens.SshServersScreen
 import com.lumas.app.ui.theme.LocalLumasPalette
 import com.lumas.app.ui.theme.LumasTheme
@@ -79,6 +86,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: LumasViewModel = viewModel()
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        viewModel.refreshAccessibilityStatus()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
 
             LumasTheme(darkTheme = state.settings.darkTheme) {
                 LumasAppShell(viewModel = viewModel)
@@ -95,7 +113,6 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
     val scope = rememberCoroutineScope()
 
     var showModelPicker by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -111,6 +128,8 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
                     activeConversationId = state.activeConversationId,
                     activeProviderCount = state.enabledProviders.size,
                     activeSshCount = state.enabledSshServers.size,
+                    activeMcpCount = state.enabledMcpServers.size,
+                    activeSkillsCount = state.enabledSkills.size,
                     darkTheme = state.settings.darkTheme,
                     onNewChat = {
                         viewModel.newChat()
@@ -120,18 +139,12 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
                         viewModel.selectConversation(conv.id)
                         scope.launch { drawerState.close() }
                     },
-                    onDeleteConversation = { conv ->
-                        viewModel.deleteConversation(conv.id)
-                    },
+                    onDeleteConversation = { conv -> viewModel.deleteConversation(conv.id) },
                     onNavigate = { page ->
                         viewModel.navigateTo(page)
                         scope.launch { drawerState.close() }
                     },
-                    onToggleTheme = { viewModel.toggleTheme() },
-                    onOpenSettings = {
-                        scope.launch { drawerState.close() }
-                        showSettings = true
-                    }
+                    onToggleTheme = { viewModel.toggleTheme() }
                 )
             }
         }
@@ -144,19 +157,18 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
                         AppPage.CHAT -> state.activeConversation?.title ?: "Lumas"
                         AppPage.PROVIDERS -> "Providers"
                         AppPage.SSH -> "SSH Servers"
+                        AppPage.MCP -> "MCP Servers"
+                        AppPage.SKILLS -> "Skills"
+                        AppPage.SETTINGS -> "Settings"
                     },
                     page = state.page,
                     onMenuClick = { scope.launch { drawerState.open() } },
                     onNewChat = { viewModel.newChat() },
-                    onOpenProviders = {
-                        viewModel.navigateTo(
-                            if (state.page == AppPage.PROVIDERS) AppPage.CHAT else AppPage.PROVIDERS
-                        )
-                    },
                     onOpenSsh = {
-                        viewModel.navigateTo(
-                            if (state.page == AppPage.SSH) AppPage.CHAT else AppPage.SSH
-                        )
+                        viewModel.navigateTo(if (state.page == AppPage.SSH) AppPage.CHAT else AppPage.SSH)
+                    },
+                    onOpenSettings = {
+                        viewModel.navigateTo(if (state.page == AppPage.SETTINGS) AppPage.CHAT else AppPage.SETTINGS)
                     }
                 )
             }
@@ -210,6 +222,48 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
                         modifier = Modifier.padding(innerPadding)
                     )
                 }
+
+                AppPage.MCP -> {
+                    McpServersScreen(
+                        servers = state.mcpServers,
+                        fetchingIds = state.fetchingMcpIds,
+                        notice = state.mcpNotice,
+                        onDismissNotice = { viewModel.clearMcpNotice() },
+                        onSaveServer = { viewModel.saveMcpServer(it) },
+                        onRemoveServer = { viewModel.removeMcpServer(it) },
+                        onFetchTools = { viewModel.fetchMcpTools(it) },
+                        modifier = Modifier.padding(innerPadding)
+                    )
+                }
+
+                AppPage.SKILLS -> {
+                    SkillsScreen(
+                        skills = state.skills,
+                        onSaveSkill = { viewModel.saveSkill(it) },
+                        onRemoveSkill = { viewModel.removeSkill(it) },
+                        modifier = Modifier.padding(innerPadding)
+                    )
+                }
+
+                AppPage.SETTINGS -> {
+                    SettingsScreen(
+                        settings = state.settings,
+                        activeProvidersCount = state.enabledProviders.size,
+                        totalProvidersCount = state.providers.size,
+                        activeSshCount = state.enabledSshServers.size,
+                        totalSshCount = state.sshServers.size,
+                        activeMcpCount = state.enabledMcpServers.size,
+                        totalMcpCount = state.mcpServers.size,
+                        activeSkillsCount = state.enabledSkills.size,
+                        totalSkillsCount = state.skills.size,
+                        accessibilityEnabled = state.accessibilityEnabled,
+                        onSaveSettings = { name, dark -> viewModel.updateSettings(name, dark) },
+                        onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
+                        onRefreshAccessibility = { viewModel.refreshAccessibilityStatus() },
+                        onNavigate = { viewModel.navigateTo(it) },
+                        modifier = Modifier.padding(innerPadding)
+                    )
+                }
             }
         }
     }
@@ -231,14 +285,6 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
             onComplete = { name -> viewModel.completeOnboarding(name) }
         )
     }
-
-    if (showSettings) {
-        SettingsDialog(
-            settings = state.settings,
-            onSave = { name, dark -> viewModel.updateSettings(name, dark) },
-            onDismiss = { showSettings = false }
-        )
-    }
 }
 
 @Composable
@@ -247,8 +293,8 @@ private fun LumasTopBar(
     page: AppPage,
     onMenuClick: () -> Unit,
     onNewChat: () -> Unit,
-    onOpenProviders: () -> Unit,
-    onOpenSsh: () -> Unit
+    onOpenSsh: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val palette = LocalLumasPalette.current
     Surface(
@@ -265,11 +311,7 @@ private fun LumasTopBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onMenuClick) {
-                    Icon(
-                        imageVector = Icons.Default.Menu,
-                        contentDescription = "Open menu",
-                        tint = palette.textSoft
-                    )
+                    Icon(Icons.Default.Menu, contentDescription = "Open menu", tint = palette.textSoft)
                 }
                 LumasMark(modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -284,24 +326,20 @@ private fun LumasTopBar(
                 )
                 IconButton(onClick = onOpenSsh) {
                     Icon(
-                        imageVector = Icons.Default.Terminal,
+                        Icons.Default.Terminal,
                         contentDescription = "SSH Servers",
                         tint = if (page == AppPage.SSH) palette.accent else palette.muted
                     )
                 }
-                IconButton(onClick = onOpenProviders) {
+                IconButton(onClick = onOpenSettings) {
                     Icon(
-                        imageVector = Icons.Default.Hub,
-                        contentDescription = "Providers",
-                        tint = if (page == AppPage.PROVIDERS) palette.accent else palette.muted
+                        Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        tint = if (page == AppPage.SETTINGS) palette.accent else palette.muted
                     )
                 }
                 IconButton(onClick = onNewChat) {
-                    Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = "New chat",
-                        tint = palette.textSoft
-                    )
+                    Icon(Icons.Default.Edit, contentDescription = "New chat", tint = palette.textSoft)
                 }
             }
             HorizontalDivider(color = palette.line, thickness = 1.dp)
@@ -316,13 +354,14 @@ private fun WorkspaceDrawerContent(
     activeConversationId: String?,
     activeProviderCount: Int,
     activeSshCount: Int,
+    activeMcpCount: Int,
+    activeSkillsCount: Int,
     darkTheme: Boolean,
     onNewChat: () -> Unit,
     onSelectConversation: (Conversation) -> Unit,
     onDeleteConversation: (Conversation) -> Unit,
     onNavigate: (AppPage) -> Unit,
-    onToggleTheme: () -> Unit,
-    onOpenSettings: () -> Unit
+    onToggleTheme: () -> Unit
 ) {
     val palette = LocalLumasPalette.current
     Column(
@@ -342,12 +381,7 @@ private fun WorkspaceDrawerContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 LumasMark(modifier = Modifier.size(22.dp))
-                Text(
-                    text = "Lumas",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.text
-                )
+                Text("Lumas", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.text)
             }
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -360,12 +394,7 @@ private fun WorkspaceDrawerContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(15.dp)
-                    )
+                    Icon(Icons.Default.Add, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
                     Text("New", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.text)
                 }
             }
@@ -420,16 +449,8 @@ private fun WorkspaceDrawerContent(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(
-                            onClick = { onDeleteConversation(conv) },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Delete chat",
-                                tint = palette.dim,
-                                modifier = Modifier.size(15.dp)
-                            )
+                        IconButton(onClick = { onDeleteConversation(conv) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete chat", tint = palette.dim, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
@@ -460,6 +481,20 @@ private fun WorkspaceDrawerContent(
             onClick = { onNavigate(AppPage.SSH) }
         )
         DrawerNavItem(
+            icon = Icons.Default.Extension,
+            label = "MCP Servers",
+            badge = if (activeMcpCount > 0) "$activeMcpCount" else null,
+            selected = page == AppPage.MCP,
+            onClick = { onNavigate(AppPage.MCP) }
+        )
+        DrawerNavItem(
+            icon = Icons.Default.AutoAwesome,
+            label = "Skills",
+            badge = if (activeSkillsCount > 0) "$activeSkillsCount" else null,
+            selected = page == AppPage.SKILLS,
+            onClick = { onNavigate(AppPage.SKILLS) }
+        )
+        DrawerNavItem(
             icon = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
             label = if (darkTheme) "Light Theme" else "Dark Theme",
             selected = false,
@@ -468,8 +503,8 @@ private fun WorkspaceDrawerContent(
         DrawerNavItem(
             icon = Icons.Default.Settings,
             label = "Settings",
-            selected = false,
-            onClick = onOpenSettings
+            selected = page == AppPage.SETTINGS,
+            onClick = { onNavigate(AppPage.SETTINGS) }
         )
     }
 }
@@ -491,7 +526,7 @@ private fun DrawerNavItem(
                 RoundedCornerShape(8.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {

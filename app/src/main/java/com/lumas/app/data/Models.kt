@@ -85,6 +85,41 @@ data class SshExecutionLog(
 )
 
 @Serializable
+data class SkillRecord(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val instructions: String,
+    val enabled: Boolean = true
+)
+
+@Serializable
+data class McpToolInfo(
+    val name: String,
+    val description: String = ""
+)
+
+@Serializable
+data class McpServerRecord(
+    val id: String,
+    val name: String,
+    val url: String,
+    val authHeader: String = "",
+    val enabled: Boolean = true,
+    val cachedTools: List<McpToolInfo> = emptyList()
+)
+
+@Serializable
+data class ToolExecutionLog(
+    val id: String = "",
+    val kind: String,
+    val title: String,
+    val output: String,
+    val isError: Boolean = false,
+    val isRunning: Boolean = false
+)
+
+@Serializable
 enum class ChatRole {
     USER,
     ASSISTANT
@@ -100,6 +135,7 @@ data class ChatMessage(
     val images: List<ImageAttachment> = emptyList(),
     val links: List<LinkAttachment> = emptyList(),
     val sshLogs: List<SshExecutionLog> = emptyList(),
+    val toolLogs: List<ToolExecutionLog> = emptyList(),
     val error: String? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
