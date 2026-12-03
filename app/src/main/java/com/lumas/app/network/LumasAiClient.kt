@@ -1,0 +1,366 @@
+package com.lumas.app.network
+
+import com.lumas.app.data.ChatMessage
+import com.lumas.app.data.ChatRole
+import com.lumas.app.data.ProviderProtocol
+import com.lumas.app.data.ProviderRecord
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+class LumasAiClient {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun fetchModels(provider: ProviderRecord): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = provider.baseUrl.trimEnd('/')
+            when (provider.protocol) {
+                ProviderProtocol.OPENAI -> {
+                    val reqBuilder = Request.Builder()
+                        .url("$base/models")
+                        .get()
+                    if (provider.apiKey.isNotBlank()) {
+                        reqBuilder.header("Authorization", "Bearer ${provider.apiKey.trim()}")
+                    }
+                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("HTTP ${resp.code}: ${extractErrorMessage(bodyStr)}")
+                        }
+                        val root = json.parseToJsonElement(bodyStr).jsonObject
+                        val data = root["data"]?.jsonArray ?: JsonArray(emptyList())
+                        data.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
+                            .distinct()
+                            .sorted()
+                    }
+                }
+
+                ProviderProtocol.ANTHROPIC -> {
+                    val req = Request.Builder()
+                        .url("$base/v1/models")
+                        .header("x-api-key", provider.apiKey.trim())
+                        .header("anthropic-version", "2023-06-01")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("HTTP ${resp.code}: ${extractErrorMessage(bodyStr)}")
+                        }
+                        val root = json.parseToJsonElement(bodyStr).jsonObject
+                        val data = root["data"]?.jsonArray ?: JsonArray(emptyList())
+                        data.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
+                            .distinct()
+                            .sorted()
+                    }
+                }
+
+                ProviderProtocol.GEMINI -> {
+                    val key = provider.apiKey.trim()
+                    val req = Request.Builder()
+                        .url("$base/models?key=$key")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("HTTP ${resp.code}: ${extractErrorMessage(bodyStr)}")
+                        }
+                        val root = json.parseToJsonElement(bodyStr).jsonObject
+                        val models = root["models"]?.jsonArray ?: JsonArray(emptyList())
+                        models.mapNotNull { item ->
+                            val obj = item.jsonObject
+                            val methods = obj["supportedGenerationMethods"]?.jsonArray
+                                ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                                ?: emptyList()
+                            if (methods.isEmpty() || "generateContent" in methods) {
+                                obj["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/")
+                            } else {
+                                null
+                            }
+                        }.distinct().sorted()
+                    }
+                }
+            }
+        }
+    }
+
+    fun startStreamChat(
+        provider: ProviderRecord,
+        modelId: String,
+        messages: List<ChatMessage>,
+        systemPrompt: String,
+        onDelta: (contentDelta: String, reasoningDelta: String) -> Unit,
+        onComplete: () -> Unit,
+        onError: (String) -> Unit
+    ): Call {
+        val request = buildChatRequest(provider, modelId, messages, systemPrompt)
+        val call = client.newCall(request)
+
+        Thread {
+            try {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val errBody = response.body?.string().orEmpty()
+                        onError("HTTP ${response.code}: ${extractErrorMessage(errBody)}")
+                        return@use
+                    }
+
+                    val body = response.body ?: run {
+                        onError("Empty response body")
+                        return@use
+                    }
+
+                    val contentType = response.header("Content-Type").orEmpty()
+                    if (!contentType.contains("text/event-stream", ignoreCase = true) &&
+                        contentType.contains("application/json", ignoreCase = true)
+                    ) {
+                        val raw = body.string()
+                        parseSingleJsonResponse(provider.protocol, raw, onDelta)
+                        onComplete()
+                        return@use
+                    }
+
+                    val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isBlank() || line.startsWith(":")) continue
+                        if (!line.startsWith("data:")) continue
+                        val payload = line.removePrefix("data:").trim()
+                        if (payload == "[DONE]") break
+                        parseSsePayload(provider.protocol, payload, onDelta)
+                    }
+                    onComplete()
+                }
+            } catch (e: Exception) {
+                if (call.isCanceled()) {
+                    onComplete()
+                } else {
+                    onError(e.message ?: "Network error")
+                }
+            }
+        }.start()
+
+        return call
+    }
+
+    private fun buildChatRequest(
+        provider: ProviderRecord,
+        modelId: String,
+        messages: List<ChatMessage>,
+        systemPrompt: String
+    ): Request {
+        val base = provider.baseUrl.trimEnd('/')
+        return when (provider.protocol) {
+            ProviderProtocol.OPENAI -> {
+                val msgArray = buildJsonArray {
+                    if (systemPrompt.isNotBlank()) {
+                        add(buildJsonObject {
+                            put("role", "system")
+                            put("content", systemPrompt)
+                        })
+                    }
+                    messages.filter { it.error == null && (it.content.isNotBlank() || it.role == ChatRole.USER) }
+                        .forEach { msg ->
+                            add(buildJsonObject {
+                                put("role", if (msg.role == ChatRole.USER) "user" else "assistant")
+                                put("content", msg.content)
+                            })
+                        }
+                }
+                val payload = buildJsonObject {
+                    put("model", modelId)
+                    put("messages", msgArray)
+                    put("stream", true)
+                }.toString()
+
+                val builder = Request.Builder()
+                    .url("$base/chat/completions")
+                    .post(payload.toRequestBody(jsonMediaType))
+                if (provider.apiKey.isNotBlank()) {
+                    builder.header("Authorization", "Bearer ${provider.apiKey.trim()}")
+                }
+                builder.build()
+            }
+
+            ProviderProtocol.ANTHROPIC -> {
+                val msgArray = buildJsonArray {
+                    messages.filter { it.error == null && (it.content.isNotBlank() || it.role == ChatRole.USER) }
+                        .forEach { msg ->
+                            add(buildJsonObject {
+                                put("role", if (msg.role == ChatRole.USER) "user" else "assistant")
+                                put("content", msg.content)
+                            })
+                        }
+                }
+                val payload = buildJsonObject {
+                    put("model", modelId)
+                    put("max_tokens", 4096)
+                    if (systemPrompt.isNotBlank()) {
+                        put("system", systemPrompt)
+                    }
+                    put("messages", msgArray)
+                    put("stream", true)
+                }.toString()
+
+                Request.Builder()
+                    .url("$base/v1/messages")
+                    .header("x-api-key", provider.apiKey.trim())
+                    .header("anthropic-version", "2023-06-01")
+                    .post(payload.toRequestBody(jsonMediaType))
+                    .build()
+            }
+
+            ProviderProtocol.GEMINI -> {
+                val contentsArray = buildJsonArray {
+                    messages.filter { it.error == null && (it.content.isNotBlank() || it.role == ChatRole.USER) }
+                        .forEach { msg ->
+                            add(buildJsonObject {
+                                put("role", if (msg.role == ChatRole.USER) "user" else "model")
+                                put("parts", buildJsonArray {
+                                    add(buildJsonObject { put("text", msg.content) })
+                                })
+                            })
+                        }
+                }
+                val payload = buildJsonObject {
+                    if (systemPrompt.isNotBlank()) {
+                        put("systemInstruction", buildJsonObject {
+                            put("parts", buildJsonArray {
+                                add(buildJsonObject { put("text", systemPrompt) })
+                            })
+                        })
+                    }
+                    put("contents", contentsArray)
+                }.toString()
+
+                val cleanModel = modelId.removePrefix("models/")
+                val key = provider.apiKey.trim()
+                Request.Builder()
+                    .url("$base/models/$cleanModel:streamGenerateContent?alt=sse&key=$key")
+                    .post(payload.toRequestBody(jsonMediaType))
+                    .build()
+            }
+        }
+    }
+
+    private fun parseSsePayload(
+        protocol: ProviderProtocol,
+        payload: String,
+        onDelta: (String, String) -> Unit
+    ) {
+        val obj = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return
+        when (protocol) {
+            ProviderProtocol.OPENAI -> {
+                val delta = obj["choices"]?.jsonArray?.firstOrNull()
+                    ?.jsonObject?.get("delta")?.jsonObject ?: return
+                val content = delta["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val reasoning = delta["reasoning_content"]?.jsonPrimitive?.contentOrNull
+                    ?: delta["reasoning"]?.jsonPrimitive?.contentOrNull
+                    ?: ""
+                if (content.isNotEmpty() || reasoning.isNotEmpty()) {
+                    onDelta(content, reasoning)
+                }
+            }
+
+            ProviderProtocol.ANTHROPIC -> {
+                val type = obj["type"]?.jsonPrimitive?.contentOrNull
+                if (type == "content_block_delta") {
+                    val delta = obj["delta"]?.jsonObject ?: return
+                    when (delta["type"]?.jsonPrimitive?.contentOrNull) {
+                        "text_delta" -> {
+                            val text = delta["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            if (text.isNotEmpty()) onDelta(text, "")
+                        }
+                        "thinking_delta" -> {
+                            val thinking = delta["thinking"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            if (thinking.isNotEmpty()) onDelta("", thinking)
+                        }
+                    }
+                }
+            }
+
+            ProviderProtocol.GEMINI -> {
+                val parts = obj["candidates"]?.jsonArray?.firstOrNull()
+                    ?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray ?: return
+                for (part in parts) {
+                    val pObj = part.jsonObject
+                    val text = pObj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val isThought = pObj["thought"]?.jsonPrimitive?.contentOrNull == "true"
+                    if (text.isNotEmpty()) {
+                        if (isThought) onDelta("", text) else onDelta(text, "")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun parseSingleJsonResponse(
+        protocol: ProviderProtocol,
+        raw: String,
+        onDelta: (String, String) -> Unit
+    ) {
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
+        when (protocol) {
+            ProviderProtocol.OPENAI -> {
+                val msg = obj["choices"]?.jsonArray?.firstOrNull()
+                    ?.jsonObject?.get("message")?.jsonObject ?: return
+                val content = msg["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (content.isNotEmpty()) onDelta(content, "")
+            }
+
+            ProviderProtocol.ANTHROPIC -> {
+                val contentArr = obj["content"]?.jsonArray ?: return
+                val text = contentArr.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                    .joinToString("")
+                if (text.isNotEmpty()) onDelta(text, "")
+            }
+
+            ProviderProtocol.GEMINI -> {
+                val parts = obj["candidates"]?.jsonArray?.firstOrNull()
+                    ?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray ?: return
+                val text = parts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                    .joinToString("")
+                if (text.isNotEmpty()) onDelta(text, "")
+            }
+        }
+    }
+
+    private fun extractErrorMessage(body: String): String {
+        if (body.isBlank()) return "Unknown error"
+        return runCatching {
+            val root = json.parseToJsonElement(body).jsonObject
+            val err = root["error"]
+            when (err) {
+                is JsonObject -> err["message"]?.jsonPrimitive?.contentOrNull ?: body.take(200)
+                is JsonPrimitive -> err.contentOrNull ?: body.take(200)
+                else -> root["message"]?.jsonPrimitive?.contentOrNull ?: body.take(200)
+            }
+        }.getOrElse { body.take(200) }
+    }
+}
