@@ -7,12 +7,17 @@ import com.lumas.app.data.AppSettings
 import com.lumas.app.data.ChatMessage
 import com.lumas.app.data.ChatRole
 import com.lumas.app.data.Conversation
+import com.lumas.app.data.ImageAttachment
+import com.lumas.app.data.LinkAttachment
 import com.lumas.app.data.LumasStore
 import com.lumas.app.data.ModelOption
 import com.lumas.app.data.ProviderCategory
 import com.lumas.app.data.ProviderProtocol
 import com.lumas.app.data.ProviderRecord
+import com.lumas.app.data.SshExecutionLog
+import com.lumas.app.data.SshServerRecord
 import com.lumas.app.network.LumasAiClient
+import com.lumas.app.network.SshClientManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,24 +29,31 @@ import java.util.UUID
 
 enum class AppPage {
     CHAT,
-    PROVIDERS
+    PROVIDERS,
+    SSH
 }
 
 data class LumasUiState(
     val page: AppPage = AppPage.CHAT,
     val providers: List<ProviderRecord> = emptyList(),
+    val sshServers: List<SshServerRecord> = emptyList(),
     val conversations: List<Conversation> = emptyList(),
     val activeConversationId: String? = null,
     val settings: AppSettings = AppSettings(),
     val isGenerating: Boolean = false,
     val fetchingProviderIds: Set<String> = emptySet(),
-    val providerNotice: String? = null
+    val testingSshIds: Set<String> = emptySet(),
+    val providerNotice: String? = null,
+    val sshNotice: String? = null
 ) {
     val activeConversation: Conversation?
         get() = conversations.firstOrNull { it.id == activeConversationId }
 
     val enabledProviders: List<ProviderRecord>
         get() = providers.filter { it.enabled }
+
+    val enabledSshServers: List<SshServerRecord>
+        get() = sshServers.filter { it.enabled }
 
     val availableModels: List<ModelOption>
         get() = enabledProviders.flatMap { provider ->
@@ -75,38 +87,49 @@ data class LumasUiState(
 class LumasViewModel(application: Application) : AndroidViewModel(application) {
     private val store = LumasStore(application)
     private val aiClient = LumasAiClient()
+    private val sshManager = SshClientManager()
 
     private val _page = MutableStateFlow(AppPage.CHAT)
     private val _providers = MutableStateFlow(store.loadProviders())
+    private val _sshServers = MutableStateFlow(store.loadSshServers())
     private val _conversations = MutableStateFlow(store.loadConversations())
     private val _activeConversationId = MutableStateFlow<String?>(null)
     private val _settings = MutableStateFlow(store.loadSettings())
     private val _isGenerating = MutableStateFlow(false)
     private val _fetchingProviderIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _testingSshIds = MutableStateFlow<Set<String>>(emptySet())
     private val _providerNotice = MutableStateFlow<String?>(null)
+    private val _sshNotice = MutableStateFlow<String?>(null)
 
     private var activeCall: Call? = null
+    private var generationCancelled = false
 
     val uiState: StateFlow<LumasUiState> = combine(
         _page,
         _providers,
+        _sshServers,
         _conversations,
         _activeConversationId,
         _settings,
         _isGenerating,
         _fetchingProviderIds,
-        _providerNotice
+        _testingSshIds,
+        _providerNotice,
+        _sshNotice
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         LumasUiState(
             page = values[0] as AppPage,
             providers = values[1] as List<ProviderRecord>,
-            conversations = values[2] as List<Conversation>,
-            activeConversationId = values[3] as String?,
-            settings = values[4] as AppSettings,
-            isGenerating = values[5] as Boolean,
-            fetchingProviderIds = values[6] as Set<String>,
-            providerNotice = values[7] as String?
+            sshServers = values[2] as List<SshServerRecord>,
+            conversations = values[3] as List<Conversation>,
+            activeConversationId = values[4] as String?,
+            settings = values[5] as AppSettings,
+            isGenerating = values[6] as Boolean,
+            fetchingProviderIds = values[7] as Set<String>,
+            testingSshIds = values[8] as Set<String>,
+            providerNotice = values[9] as String?,
+            sshNotice = values[10] as String?
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LumasUiState())
 
@@ -116,6 +139,10 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearNotice() {
         _providerNotice.value = null
+    }
+
+    fun clearSshNotice() {
+        _sshNotice.value = null
     }
 
     fun newChat() {
@@ -142,16 +169,6 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         store.saveConversations(updated)
     }
 
-    fun renameConversation(id: String, newTitle: String) {
-        val clean = newTitle.trim()
-        if (clean.isEmpty()) return
-        val updated = _conversations.value.map {
-            if (it.id == id) it.copy(title = clean) else it
-        }
-        _conversations.value = updated
-        store.saveConversations(updated)
-    }
-
     fun selectModel(providerId: String, modelId: String) {
         val newSettings = _settings.value.copy(
             activeProviderId = providerId,
@@ -170,9 +187,13 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendMessage(rawText: String) {
+    fun sendMessage(
+        rawText: String,
+        images: List<ImageAttachment> = emptyList(),
+        links: List<LinkAttachment> = emptyList()
+    ) {
         val text = rawText.trim()
-        if (text.isEmpty() || _isGenerating.value) return
+        if ((text.isEmpty() && images.isEmpty() && links.isEmpty()) || _isGenerating.value) return
 
         val state = uiState.value
         val modelOption = state.activeModel ?: run {
@@ -185,7 +206,9 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         val userMessage = ChatMessage(
             id = UUID.randomUUID().toString(),
             role = ChatRole.USER,
-            content = text
+            content = text,
+            images = images,
+            links = links
         )
         val assistantMessageId = UUID.randomUUID().toString()
         val assistantPlaceholder = ChatMessage(
@@ -197,8 +220,11 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
 
         val existingConv = state.activeConversation
         val convId = existingConv?.id ?: UUID.randomUUID().toString()
-        val convTitle = existingConv?.title ?: text.take(42).let {
-            if (text.length > 42) "$it…" else it
+        val titleSource = text.ifEmpty {
+            links.firstOrNull()?.url ?: images.firstOrNull()?.fileName ?: "New chat"
+        }
+        val convTitle = existingConv?.title ?: titleSource.take(42).let {
+            if (titleSource.length > 42) "$it…" else it
         }
         val historyForRequest = (existingConv?.messages ?: emptyList()) + userMessage
         val updatedConv = Conversation(
@@ -214,20 +240,120 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         _conversations.value = updatedList
         _activeConversationId.value = convId
         _isGenerating.value = true
+        generationCancelled = false
         store.saveConversations(updatedList)
 
-        activeCall = aiClient.startStreamChat(
+        val effectiveSystemPrompt = buildEffectiveSystemPrompt(
+            basePrompt = state.settings.systemPrompt,
+            sshServers = state.enabledSshServers
+        )
+
+        runModelTurn(
+            convId = convId,
+            assistantMessageId = assistantMessageId,
             provider = provider,
             modelId = modelOption.modelId,
-            messages = historyForRequest,
-            systemPrompt = state.settings.systemPrompt,
+            requestMessages = historyForRequest,
+            systemPrompt = effectiveSystemPrompt,
+            sshServers = state.enabledSshServers,
+            step = 0
+        )
+    }
+
+    private fun buildEffectiveSystemPrompt(
+        basePrompt: String,
+        sshServers: List<SshServerRecord>
+    ): String {
+        if (sshServers.isEmpty()) return basePrompt
+        val serverList = sshServers.joinToString("\n") { s ->
+            "- ${s.name}: ${s.username}@${s.host}:${s.port} (auth: ${s.authType.label})"
+        }
+        return """
+            $basePrompt
+
+            ## SSH Server Access
+            You have direct SSH command execution access to the following enabled server(s):
+            $serverList
+
+            To execute a shell command on any of these servers, include an XML tag in your response:
+            <ssh_exec server="SERVER_NAME">command to run</ssh_exec>
+
+            Rules for SSH control:
+            - Replace SERVER_NAME with the exact server name from the list above.
+            - You will automatically receive the command's stdout, stderr, and exit code in a <ssh_result> message, and you can run follow-up commands to inspect, configure, debug, or manage the server.
+            - Prefer non-interactive commands (use `-y`, `--no-pager`, etc.) and summarize results clearly using Markdown.
+        """.trimIndent()
+    }
+
+    private fun runModelTurn(
+        convId: String,
+        assistantMessageId: String,
+        provider: ProviderRecord,
+        modelId: String,
+        requestMessages: List<ChatMessage>,
+        systemPrompt: String,
+        sshServers: List<SshServerRecord>,
+        step: Int
+    ) {
+        if (generationCancelled) {
+            _isGenerating.value = false
+            return
+        }
+
+        val turnBuffer = StringBuilder()
+        activeCall = aiClient.startStreamChat(
+            provider = provider,
+            modelId = modelId,
+            messages = requestMessages,
+            systemPrompt = systemPrompt,
             onDelta = { contentDelta, reasoningDelta ->
+                turnBuffer.append(contentDelta)
                 appendAssistantDelta(convId, assistantMessageId, contentDelta, reasoningDelta)
             },
             onComplete = {
-                _isGenerating.value = false
                 activeCall = null
-                store.saveConversations(_conversations.value)
+                val turnText = turnBuffer.toString()
+                val commands = parseSshCommands(turnText)
+                if (!generationCancelled && commands.isNotEmpty() && sshServers.isNotEmpty() && step < 6) {
+                    viewModelScope.launch {
+                        val logs = mutableListOf<SshExecutionLog>()
+                        for ((serverName, cmd) in commands) {
+                            if (generationCancelled) break
+                            val target = sshServers.firstOrNull {
+                                it.name.equals(serverName, ignoreCase = true)
+                            } ?: sshServers.first()
+                            val log = sshManager.executeCommand(target, cmd)
+                            logs.add(log)
+                            appendSshLog(convId, assistantMessageId, log)
+                        }
+                        if (generationCancelled) {
+                            _isGenerating.value = false
+                            store.saveConversations(_conversations.value)
+                            return@launch
+                        }
+                        val resultText = logs.joinToString("\n\n") { log ->
+                            "<ssh_result server=\"${log.serverName}\" exit_code=\"${log.exitCode}\">\n${log.output}\n</ssh_result>"
+                        }
+                        val nextMessages = requestMessages +
+                            ChatMessage(id = UUID.randomUUID().toString(), role = ChatRole.ASSISTANT, content = turnText) +
+                            ChatMessage(id = UUID.randomUUID().toString(), role = ChatRole.USER, content = resultText)
+
+                        appendAssistantDelta(convId, assistantMessageId, "\n\n", "")
+                        runModelTurn(
+                            convId = convId,
+                            assistantMessageId = assistantMessageId,
+                            provider = provider,
+                            modelId = modelId,
+                            requestMessages = nextMessages,
+                            systemPrompt = systemPrompt,
+                            sshServers = sshServers,
+                            step = step + 1
+                        )
+                    }
+                } else {
+                    _isGenerating.value = false
+                    store.saveConversations(_conversations.value)
+                }
             },
             onError = { errMsg ->
                 setAssistantError(convId, assistantMessageId, errMsg)
@@ -238,7 +364,17 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private fun parseSshCommands(text: String): List<Pair<String, String>> {
+        val regex = Regex("""<ssh_exec(?:\s+server=["']([^"']+)["'])?\s*>(.*?)</ssh_exec>""", RegexOption.DOT_MATCHES_ALL)
+        return regex.findAll(text).mapNotNull { match ->
+            val server = match.groupValues[1].trim()
+            val cmd = match.groupValues[2].trim()
+            if (cmd.isNotEmpty()) server to cmd else null
+        }.toList()
+    }
+
     fun stopGeneration() {
+        generationCancelled = true
         activeCall?.cancel()
         activeCall = null
         _isGenerating.value = false
@@ -260,6 +396,18 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                         content = msg.content + contentDelta,
                         reasoning = msg.reasoning + reasoningDelta
                     )
+                }
+            )
+        }
+    }
+
+    private fun appendSshLog(convId: String, messageId: String, log: SshExecutionLog) {
+        _conversations.value = _conversations.value.map { conv ->
+            if (conv.id != convId) conv
+            else conv.copy(
+                messages = conv.messages.map { msg ->
+                    if (msg.id != messageId) msg
+                    else msg.copy(sshLogs = msg.sshLogs + log)
                 }
             )
         }
@@ -341,6 +489,39 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                 _providerNotice.value = "Failed to fetch ${provider.name} models: ${err.message}"
             }
             _fetchingProviderIds.value = _fetchingProviderIds.value - provider.id
+        }
+    }
+
+    fun saveSshServer(record: SshServerRecord) {
+        val exists = _sshServers.value.any { it.id == record.id }
+        val updated = if (exists) {
+            _sshServers.value.map { if (it.id == record.id) record else it }
+        } else {
+            _sshServers.value + record
+        }
+        _sshServers.value = updated
+        store.saveSshServers(updated)
+    }
+
+    fun removeSshServer(id: String) {
+        val updated = _sshServers.value.filterNot { it.id == id }
+        _sshServers.value = updated
+        store.saveSshServers(updated)
+    }
+
+    fun testSshServer(server: SshServerRecord) {
+        if (server.id in _testingSshIds.value) return
+        _testingSshIds.value = _testingSshIds.value + server.id
+        _sshNotice.value = null
+
+        viewModelScope.launch {
+            val result = sshManager.testConnection(server)
+            result.onSuccess { info ->
+                _sshNotice.value = "Connected to ${server.name}: $info"
+            }.onFailure { err ->
+                _sshNotice.value = "SSH test failed (${server.name}): ${err.message}"
+            }
+            _testingSshIds.value = _testingSshIds.value - server.id
         }
     }
 

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,6 +66,7 @@ import com.lumas.app.ui.components.ModelPickerSheet
 import com.lumas.app.ui.components.SettingsDialog
 import com.lumas.app.ui.screens.ChatScreen
 import com.lumas.app.ui.screens.ProvidersScreen
+import com.lumas.app.ui.screens.SshServersScreen
 import com.lumas.app.ui.theme.LocalLumasPalette
 import com.lumas.app.ui.theme.LumasTheme
 import kotlinx.coroutines.launch
@@ -107,6 +109,7 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
                     conversations = state.conversations,
                     activeConversationId = state.activeConversationId,
                     activeProviderCount = state.enabledProviders.size,
+                    activeSshCount = state.enabledSshServers.size,
                     darkTheme = state.settings.darkTheme,
                     onNewChat = {
                         viewModel.newChat()
@@ -139,6 +142,7 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
                     title = when (state.page) {
                         AppPage.CHAT -> state.activeConversation?.title ?: "Lumas"
                         AppPage.PROVIDERS -> "Providers"
+                        AppPage.SSH -> "SSH Servers"
                     },
                     page = state.page,
                     onMenuClick = { scope.launch { drawerState.open() } },
@@ -146,6 +150,11 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
                     onOpenProviders = {
                         viewModel.navigateTo(
                             if (state.page == AppPage.PROVIDERS) AppPage.CHAT else AppPage.PROVIDERS
+                        )
+                    },
+                    onOpenSsh = {
+                        viewModel.navigateTo(
+                            if (state.page == AppPage.SSH) AppPage.CHAT else AppPage.SSH
                         )
                     }
                 )
@@ -157,11 +166,13 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
                         messages = state.activeConversation?.messages.orEmpty(),
                         userName = state.settings.userName,
                         activeModel = state.activeModel,
+                        activeSshCount = state.enabledSshServers.size,
                         isGenerating = state.isGenerating,
-                        onSend = { viewModel.sendMessage(it) },
+                        onSend = { text, imgs, links -> viewModel.sendMessage(text, imgs, links) },
                         onStop = { viewModel.stopGeneration() },
                         onOpenModelPicker = { showModelPicker = true },
                         onOpenProviders = { viewModel.navigateTo(AppPage.PROVIDERS) },
+                        onOpenSsh = { viewModel.navigateTo(AppPage.SSH) },
                         modifier = Modifier.padding(innerPadding)
                     )
                 }
@@ -178,6 +189,19 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
                         },
                         onRemoveProvider = { viewModel.removeProvider(it) },
                         onFetchModels = { viewModel.fetchModels(it) },
+                        modifier = Modifier.padding(innerPadding)
+                    )
+                }
+
+                AppPage.SSH -> {
+                    SshServersScreen(
+                        servers = state.sshServers,
+                        testingServerIds = state.testingSshIds,
+                        notice = state.sshNotice,
+                        onDismissNotice = { viewModel.clearSshNotice() },
+                        onSaveServer = { viewModel.saveSshServer(it) },
+                        onRemoveServer = { viewModel.removeSshServer(it) },
+                        onTestServer = { viewModel.testSshServer(it) },
                         modifier = Modifier.padding(innerPadding)
                     )
                 }
@@ -212,7 +236,8 @@ private fun LumasTopBar(
     page: AppPage,
     onMenuClick: () -> Unit,
     onNewChat: () -> Unit,
-    onOpenProviders: () -> Unit
+    onOpenProviders: () -> Unit,
+    onOpenSsh: () -> Unit
 ) {
     val palette = LocalLumasPalette.current
     Surface(
@@ -246,6 +271,13 @@ private fun LumasTopBar(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(onClick = onOpenSsh) {
+                    Icon(
+                        imageVector = Icons.Default.Terminal,
+                        contentDescription = "SSH Servers",
+                        tint = if (page == AppPage.SSH) palette.accent else palette.muted
+                    )
+                }
                 IconButton(onClick = onOpenProviders) {
                     Icon(
                         imageVector = Icons.Default.Hub,
@@ -272,6 +304,7 @@ private fun WorkspaceDrawerContent(
     conversations: List<Conversation>,
     activeConversationId: String?,
     activeProviderCount: Int,
+    activeSshCount: Int,
     darkTheme: Boolean,
     onNewChat: () -> Unit,
     onSelectConversation: (Conversation) -> Unit,
@@ -407,6 +440,13 @@ private fun WorkspaceDrawerContent(
             badge = if (activeProviderCount > 0) "$activeProviderCount" else null,
             selected = page == AppPage.PROVIDERS,
             onClick = { onNavigate(AppPage.PROVIDERS) }
+        )
+        DrawerNavItem(
+            icon = Icons.Default.Terminal,
+            label = "SSH Servers",
+            badge = if (activeSshCount > 0) "$activeSshCount" else null,
+            selected = page == AppPage.SSH,
+            onClick = { onNavigate(AppPage.SSH) }
         )
         DrawerNavItem(
             icon = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,

@@ -15,6 +15,7 @@ class LumasStore(context: Context) {
     private val providersFile = File(context.filesDir, "providers.json")
     private val conversationsFile = File(context.filesDir, "conversations.json")
     private val settingsFile = File(context.filesDir, "settings.json")
+    private val sshServersFile = File(context.filesDir, "ssh_servers.json")
 
     fun loadProviders(): List<ProviderRecord> {
         if (!providersFile.exists()) {
@@ -62,6 +63,19 @@ class LumasStore(context: Context) {
     fun saveSettings(settings: AppSettings) {
         runCatching {
             settingsFile.writeText(json.encodeToString(settings))
+        }
+    }
+
+    fun loadSshServers(): List<SshServerRecord> {
+        if (!sshServersFile.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<SshServerRecord>>(sshServersFile.readText())
+        }.getOrElse { emptyList() }
+    }
+
+    fun saveSshServers(servers: List<SshServerRecord>) {
+        runCatching {
+            sshServersFile.writeText(json.encodeToString(servers))
         }
     }
 }

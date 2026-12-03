@@ -169,6 +169,18 @@ class LumasAiClient {
         return call
     }
 
+    private fun buildUserText(msg: ChatMessage): String {
+        if (msg.links.isEmpty()) return msg.content
+        val linksText = msg.links.joinToString("\n") { link ->
+            if (link.title.isNotBlank()) "- [${link.title}](${link.url})" else "- ${link.url}"
+        }
+        return if (msg.content.isBlank()) {
+            "Attached links:\n$linksText"
+        } else {
+            "${msg.content}\n\nAttached links:\n$linksText"
+        }
+    }
+
     private fun buildChatRequest(
         provider: ProviderRecord,
         modelId: String,
@@ -176,6 +188,9 @@ class LumasAiClient {
         systemPrompt: String
     ): Request {
         val base = provider.baseUrl.trimEnd('/')
+        val validMessages = messages.filter {
+            it.error == null && (it.content.isNotBlank() || it.images.isNotEmpty() || it.links.isNotEmpty() || it.role == ChatRole.USER)
+        }
         return when (provider.protocol) {
             ProviderProtocol.OPENAI -> {
                 val msgArray = buildJsonArray {
@@ -185,13 +200,35 @@ class LumasAiClient {
                             put("content", systemPrompt)
                         })
                     }
-                    messages.filter { it.error == null && (it.content.isNotBlank() || it.role == ChatRole.USER) }
-                        .forEach { msg ->
+                    validMessages.forEach { msg ->
+                        val text = buildUserText(msg)
+                        if (msg.role == ChatRole.USER && msg.images.isNotEmpty()) {
+                            add(buildJsonObject {
+                                put("role", "user")
+                                put("content", buildJsonArray {
+                                    if (text.isNotBlank()) {
+                                        add(buildJsonObject {
+                                            put("type", "text")
+                                            put("text", text)
+                                        })
+                                    }
+                                    msg.images.forEach { img ->
+                                        add(buildJsonObject {
+                                            put("type", "image_url")
+                                            put("image_url", buildJsonObject {
+                                                put("url", "data:${img.mimeType};base64,${img.base64Data}")
+                                            })
+                                        })
+                                    }
+                                })
+                            })
+                        } else {
                             add(buildJsonObject {
                                 put("role", if (msg.role == ChatRole.USER) "user" else "assistant")
-                                put("content", msg.content)
+                                put("content", text)
                             })
                         }
+                    }
                 }
                 val payload = buildJsonObject {
                     put("model", modelId)
@@ -210,13 +247,37 @@ class LumasAiClient {
 
             ProviderProtocol.ANTHROPIC -> {
                 val msgArray = buildJsonArray {
-                    messages.filter { it.error == null && (it.content.isNotBlank() || it.role == ChatRole.USER) }
-                        .forEach { msg ->
+                    validMessages.forEach { msg ->
+                        val text = buildUserText(msg)
+                        if (msg.role == ChatRole.USER && msg.images.isNotEmpty()) {
+                            add(buildJsonObject {
+                                put("role", "user")
+                                put("content", buildJsonArray {
+                                    msg.images.forEach { img ->
+                                        add(buildJsonObject {
+                                            put("type", "image")
+                                            put("source", buildJsonObject {
+                                                put("type", "base64")
+                                                put("media_type", img.mimeType)
+                                                put("data", img.base64Data)
+                                            })
+                                        })
+                                    }
+                                    if (text.isNotBlank()) {
+                                        add(buildJsonObject {
+                                            put("type", "text")
+                                            put("text", text)
+                                        })
+                                    }
+                                })
+                            })
+                        } else {
                             add(buildJsonObject {
                                 put("role", if (msg.role == ChatRole.USER) "user" else "assistant")
-                                put("content", msg.content)
+                                put("content", text)
                             })
                         }
+                    }
                 }
                 val payload = buildJsonObject {
                     put("model", modelId)
@@ -238,15 +299,27 @@ class LumasAiClient {
 
             ProviderProtocol.GEMINI -> {
                 val contentsArray = buildJsonArray {
-                    messages.filter { it.error == null && (it.content.isNotBlank() || it.role == ChatRole.USER) }
-                        .forEach { msg ->
-                            add(buildJsonObject {
-                                put("role", if (msg.role == ChatRole.USER) "user" else "model")
-                                put("parts", buildJsonArray {
-                                    add(buildJsonObject { put("text", msg.content) })
-                                })
+                    validMessages.forEach { msg ->
+                        val text = buildUserText(msg)
+                        add(buildJsonObject {
+                            put("role", if (msg.role == ChatRole.USER) "user" else "model")
+                            put("parts", buildJsonArray {
+                                if (msg.role == ChatRole.USER) {
+                                    msg.images.forEach { img ->
+                                        add(buildJsonObject {
+                                            put("inlineData", buildJsonObject {
+                                                put("mimeType", img.mimeType)
+                                                put("data", img.base64Data)
+                                            })
+                                        })
+                                    }
+                                }
+                                if (text.isNotBlank()) {
+                                    add(buildJsonObject { put("text", text) })
+                                }
                             })
-                        }
+                        })
+                    }
                 }
                 val payload = buildJsonObject {
                     if (systemPrompt.isNotBlank()) {

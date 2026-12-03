@@ -40,6 +40,49 @@ data class ModelOption(
 )
 
 @Serializable
+enum class SshAuthType(val label: String) {
+    PASSWORD("Password"),
+    PRIVATE_KEY("SSH Key Pair")
+}
+
+@Serializable
+data class SshServerRecord(
+    val id: String,
+    val name: String,
+    val host: String,
+    val port: Int = 22,
+    val username: String,
+    val authType: SshAuthType = SshAuthType.PASSWORD,
+    val password: String = "",
+    val privateKey: String = "",
+    val passphrase: String = "",
+    val enabled: Boolean = true
+)
+
+@Serializable
+data class ImageAttachment(
+    val id: String,
+    val mimeType: String = "image/jpeg",
+    val base64Data: String,
+    val fileName: String = "image.jpg"
+)
+
+@Serializable
+data class LinkAttachment(
+    val id: String,
+    val url: String,
+    val title: String = ""
+)
+
+@Serializable
+data class SshExecutionLog(
+    val serverName: String,
+    val command: String,
+    val output: String,
+    val exitCode: Int
+)
+
+@Serializable
 enum class ChatRole {
     USER,
     ASSISTANT
@@ -52,6 +95,9 @@ data class ChatMessage(
     val content: String,
     val reasoning: String = "",
     val modelLabel: String = "",
+    val images: List<ImageAttachment> = emptyList(),
+    val links: List<LinkAttachment> = emptyList(),
+    val sshLogs: List<SshExecutionLog> = emptyList(),
     val error: String? = null,
     val timestamp: Long = System.currentTimeMillis()
 )

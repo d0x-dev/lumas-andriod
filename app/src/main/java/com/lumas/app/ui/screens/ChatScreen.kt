@@ -1,9 +1,19 @@
 package com.lumas.app.ui.screens
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,23 +33,33 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,8 +68,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -60,27 +85,49 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumas.app.data.ChatMessage
 import com.lumas.app.data.ChatRole
+import com.lumas.app.data.ImageAttachment
+import com.lumas.app.data.LinkAttachment
 import com.lumas.app.data.ModelOption
+import com.lumas.app.data.SshExecutionLog
 import com.lumas.app.ui.components.LumasMark
+import com.lumas.app.ui.components.MarkdownText
 import com.lumas.app.ui.theme.LocalLumasPalette
+import java.io.ByteArrayOutputStream
+import java.util.UUID
 
 @Composable
 fun ChatScreen(
     messages: List<ChatMessage>,
     userName: String,
     activeModel: ModelOption?,
+    activeSshCount: Int,
     isGenerating: Boolean,
-    onSend: (String) -> Unit,
+    onSend: (String, List<ImageAttachment>, List<LinkAttachment>) -> Unit,
     onStop: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onOpenProviders: () -> Unit,
+    onOpenSsh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalLumasPalette.current
+    val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
+    var attachedImages by remember { mutableStateOf<List<ImageAttachment>>(emptyList()) }
+    var attachedLinks by remember { mutableStateOf<List<LinkAttachment>>(emptyList()) }
+    var showLinkDialog by remember { mutableStateOf(false) }
+
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(4)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val loaded = uris.mapNotNull { uri -> decodeAndEncodeImage(context, uri) }
+            attachedImages = (attachedImages + loaded).take(4)
+        }
+    }
+
+    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length, messages.lastOrNull()?.sshLogs?.size) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }
@@ -96,10 +143,10 @@ fun ChatScreen(
             SessionStartView(
                 userName = userName,
                 hasActiveModel = activeModel != null,
-                onPickPrompt = { prompt ->
-                    inputText = prompt
-                },
+                activeSshCount = activeSshCount,
+                onPickPrompt = { prompt -> inputText = prompt },
                 onOpenProviders = onOpenProviders,
+                onOpenSsh = onOpenSsh,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -126,17 +173,45 @@ fun ChatScreen(
         ComposerBar(
             text = inputText,
             onTextChange = { inputText = it },
+            attachedImages = attachedImages,
+            attachedLinks = attachedLinks,
+            onRemoveImage = { id -> attachedImages = attachedImages.filterNot { it.id == id } },
+            onRemoveLink = { id -> attachedLinks = attachedLinks.filterNot { it.id == id } },
+            onAttachImage = {
+                imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onAttachLink = { showLinkDialog = true },
             activeModel = activeModel,
+            activeSshCount = activeSshCount,
             isGenerating = isGenerating,
             onSend = {
                 val toSend = inputText
-                if (toSend.isNotBlank()) {
+                val imgs = attachedImages
+                val lnks = attachedLinks
+                if (toSend.isNotBlank() || imgs.isNotEmpty() || lnks.isNotEmpty()) {
                     inputText = ""
-                    onSend(toSend)
+                    attachedImages = emptyList()
+                    attachedLinks = emptyList()
+                    onSend(toSend, imgs, lnks)
                 }
             },
             onStop = onStop,
-            onOpenModelPicker = onOpenModelPicker
+            onOpenModelPicker = onOpenModelPicker,
+            onOpenSsh = onOpenSsh
+        )
+    }
+
+    if (showLinkDialog) {
+        AttachLinkDialog(
+            onAdd = { url, title ->
+                attachedLinks = attachedLinks + LinkAttachment(
+                    id = UUID.randomUUID().toString(),
+                    url = url,
+                    title = title
+                )
+                showLinkDialog = false
+            },
+            onDismiss = { showLinkDialog = false }
         )
     }
 }
@@ -146,8 +221,10 @@ fun ChatScreen(
 private fun SessionStartView(
     userName: String,
     hasActiveModel: Boolean,
+    activeSshCount: Int,
     onPickPrompt: (String) -> Unit,
     onOpenProviders: () -> Unit,
+    onOpenSsh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalLumasPalette.current
@@ -189,16 +266,17 @@ private fun SessionStartView(
                 )
             }
             StarterChip(
+                label = if (activeSshCount > 0) "SSH ($activeSshCount active)" else "Connect SSH",
+                accent = activeSshCount > 0,
+                onClick = onOpenSsh
+            )
+            StarterChip(
+                label = "Check server health",
+                onClick = { onPickPrompt("Check disk usage, memory, and running services on my SSH server.") }
+            )
+            StarterChip(
                 label = "Write Kotlin code",
                 onClick = { onPickPrompt("Write a clean Kotlin coroutine example with timeout handling.") }
-            )
-            StarterChip(
-                label = "Explain a concept",
-                onClick = { onPickPrompt("Explain how SSE streaming works in LLM APIs.") }
-            )
-            StarterChip(
-                label = "Brainstorm ideas",
-                onClick = { onPickPrompt("Give me 5 focused Android app ideas I can build this weekend.") }
             )
         }
     }
@@ -249,27 +327,91 @@ private fun MessageBubble(
 ) {
     val palette = LocalLumasPalette.current
     val clipboard = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
     var showReasoning by remember { mutableStateOf(false) }
 
     if (message.role == ChatRole.USER) {
-        Box(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.CenterEnd
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = palette.surfaceRaised,
-                border = BorderStroke(1.dp, palette.lineStrong),
-                modifier = Modifier.widthIn(max = 310.dp)
-            ) {
-                SelectionContainer {
-                    Text(
-                        text = message.content,
-                        color = palette.text,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    )
+            if (message.images.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    message.images.forEach { img ->
+                        val bmp = remember(img.id) { decodeBase64Bitmap(img.base64Data) }
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = img.fileName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(96.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (message.links.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    message.links.forEach { link ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.surface,
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
+                            modifier = Modifier.clickable {
+                                runCatching { uriHandler.openUri(link.url) }
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Link,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = link.title.ifBlank { link.url },
+                                    fontSize = 12.sp,
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 220.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (message.content.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.surfaceRaised,
+                    border = BorderStroke(1.dp, palette.lineStrong),
+                    modifier = Modifier.widthIn(max = 310.dp)
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = message.content,
+                            color = palette.text,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
                 }
             }
         }
@@ -277,7 +419,7 @@ private fun MessageBubble(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(end = 12.dp)
+                .padding(end = 8.dp)
         ) {
             if (message.modelLabel.isNotBlank()) {
                 Text(
@@ -332,14 +474,20 @@ private fun MessageBubble(
                 }
             }
 
+            if (message.sshLogs.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    message.sshLogs.forEach { log ->
+                        SshLogCard(log = log)
+                    }
+                }
+            }
+
             if (message.content.isNotBlank()) {
                 SelectionContainer {
-                    Text(
-                        text = message.content,
-                        color = palette.text,
-                        fontSize = 15.sp,
-                        lineHeight = 23.sp
-                    )
+                    MarkdownText(markdown = message.content)
                 }
             } else if (isStreaming && message.error == null) {
                 Row(
@@ -395,14 +543,86 @@ private fun MessageBubble(
 }
 
 @Composable
+private fun SshLogCard(log: SshExecutionLog) {
+    val palette = LocalLumasPalette.current
+    var expanded by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = palette.sidebar,
+        border = BorderStroke(
+            1.dp,
+            if (log.exitCode == 0) palette.accent.copy(alpha = 0.45f) else palette.warning.copy(alpha = 0.55f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Terminal,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "${log.serverName}: ${log.command}",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = palette.textSoft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "exit ${log.exitCode}",
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (log.exitCode == 0) palette.accent else palette.warning
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Text(
+                    text = log.output,
+                    fontSize = 11.5.sp,
+                    lineHeight = 17.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = palette.muted,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ComposerBar(
     text: String,
     onTextChange: (String) -> Unit,
+    attachedImages: List<ImageAttachment>,
+    attachedLinks: List<LinkAttachment>,
+    onRemoveImage: (String) -> Unit,
+    onRemoveLink: (String) -> Unit,
+    onAttachImage: () -> Unit,
+    onAttachLink: () -> Unit,
     activeModel: ModelOption?,
+    activeSshCount: Int,
     isGenerating: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
-    onOpenModelPicker: () -> Unit
+    onOpenModelPicker: () -> Unit,
+    onOpenSsh: () -> Unit
 ) {
     val palette = LocalLumasPalette.current
 
@@ -422,6 +642,86 @@ private fun ComposerBar(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
+                if (attachedImages.isNotEmpty() || attachedLinks.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        attachedImages.forEach { img ->
+                            val bmp = remember(img.id) { decodeBase64Bitmap(img.base64Data) }
+                            Box {
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = img.fileName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = palette.sidebar.copy(alpha = 0.85f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(2.dp)
+                                        .size(18.dp)
+                                        .clickable { onRemoveImage(img.id) }
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Remove image",
+                                        tint = palette.text,
+                                        modifier = Modifier.padding(2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        attachedLinks.forEach { link ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = palette.surfaceSoft,
+                                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Link,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = link.title.ifBlank { link.url },
+                                        fontSize = 11.sp,
+                                        color = palette.textSoft,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 150.dp)
+                                    )
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Remove link",
+                                        tint = palette.muted,
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable { onRemoveLink(link.id) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -455,39 +755,95 @@ private fun ComposerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = palette.surfaceSoft,
-                        border = BorderStroke(1.dp, palette.line),
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clickable(onClick = onOpenModelPicker)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        IconButton(
+                            onClick = onAttachImage,
+                            modifier = Modifier.size(32.dp)
                         ) {
-                            Text(
-                                text = activeModel?.let { "${it.providerName} · ${it.modelId}" } ?: "Select model",
-                                fontSize = 12.sp,
-                                color = if (activeModel != null) palette.textSoft else palette.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
                             Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = "Choose model",
+                                imageVector = Icons.Default.Image,
+                                contentDescription = "Attach image",
                                 tint = palette.muted,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
+                        }
+                        IconButton(
+                            onClick = onAttachLink,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Link,
+                                contentDescription = "Attach link",
+                                tint = palette.muted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        if (activeSshCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = palette.accent.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
+                                modifier = Modifier.clickable(onClick = onOpenSsh)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Terminal,
+                                        contentDescription = "SSH active",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "$activeSshCount",
+                                        fontSize = 11.sp,
+                                        color = palette.accent,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.surfaceSoft,
+                            border = BorderStroke(1.dp, palette.line),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable(onClick = onOpenModelPicker)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = activeModel?.modelId ?: "Select model",
+                                    fontSize = 12.sp,
+                                    color = if (activeModel != null) palette.textSoft else palette.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Choose model",
+                                    tint = palette.muted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
 
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
 
-                    val canSend = text.isNotBlank() && !isGenerating
+                    val canSend = (text.isNotBlank() || attachedImages.isNotEmpty() || attachedLinks.isNotEmpty()) && !isGenerating
                     Surface(
                         shape = CircleShape,
                         color = when {
@@ -514,4 +870,104 @@ private fun ComposerBar(
             }
         }
     }
+}
+
+@Composable
+private fun AttachLinkDialog(
+    onAdd: (url: String, title: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalLumasPalette.current
+    var url by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.panel,
+        titleContentColor = palette.text,
+        title = { Text("Attach Link", fontWeight = FontWeight.SemiBold, fontSize = 17.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("URL (https://...)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Label (optional)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val clean = url.trim()
+                    if (clean.isNotEmpty()) {
+                        val normalized = if (clean.startsWith("http://") || clean.startsWith("https://")) {
+                            clean
+                        } else {
+                            "https://$clean"
+                        }
+                        onAdd(normalized, title.trim())
+                    }
+                },
+                enabled = url.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.accent,
+                    contentColor = palette.accentInk
+                )
+            ) {
+                Text("Attach", fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = palette.muted)
+            }
+        }
+    )
+}
+
+private fun decodeAndEncodeImage(context: Context, uri: Uri): ImageAttachment? {
+    return runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            val original = BitmapFactory.decodeStream(stream) ?: return null
+            val maxDim = 1400
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(original.width, original.height))
+            val resized = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    original,
+                    (original.width * scale).toInt(),
+                    (original.height * scale).toInt(),
+                    true
+                )
+            } else {
+                original
+            }
+            val out = ByteArrayOutputStream()
+            resized.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            ImageAttachment(
+                id = UUID.randomUUID().toString(),
+                mimeType = "image/jpeg",
+                base64Data = b64,
+                fileName = "screenshot.jpg"
+            )
+        }
+    }.getOrNull()
+}
+
+private fun decodeBase64Bitmap(base64Data: String): Bitmap? {
+    return runCatching {
+        val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }.getOrNull()
 }
