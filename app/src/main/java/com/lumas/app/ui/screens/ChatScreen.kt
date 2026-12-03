@@ -62,9 +62,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +94,7 @@ import com.lumas.app.data.SshExecutionLog
 import com.lumas.app.ui.components.LumasMark
 import com.lumas.app.ui.components.MarkdownText
 import com.lumas.app.ui.theme.LocalLumasPalette
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 
@@ -117,6 +120,29 @@ fun ChatScreen(
     var showLinkDialog by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    val isAtBottom by remember {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val total = layout.totalItemsCount
+            if (total == 0) true
+            else {
+                val last = layout.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+                last.index >= total - 1 && (last.offset + last.size) <= (layout.viewportEndOffset + 32)
+            }
+        }
+    }
+
+    var shouldAutoScroll by remember { mutableStateOf(true) }
+
+    LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
+        if (listState.isScrollInProgress && !isAtBottom) {
+            shouldAutoScroll = false
+        } else if (!listState.isScrollInProgress && isAtBottom) {
+            shouldAutoScroll = true
+        }
+    }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(4)
@@ -127,9 +153,13 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length, messages.lastOrNull()?.sshLogs?.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    LaunchedEffect(
+        messages.size,
+        messages.lastOrNull()?.content?.length,
+        messages.lastOrNull()?.sshLogs?.size
+    ) {
+        if (messages.isNotEmpty() && shouldAutoScroll && !listState.isScrollInProgress) {
+            listState.scrollToItem(messages.lastIndex, Int.MAX_VALUE)
         }
     }
 
@@ -152,20 +182,57 @@ fun ChatScreen(
                     .fillMaxWidth()
             )
         } else {
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                items(items = messages, key = { it.id }) { msg ->
-                    val isLastStreaming = isGenerating && msg.id == messages.lastOrNull()?.id
-                    MessageBubble(
-                        message = msg,
-                        isStreaming = isLastStreaming
-                    )
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(items = messages, key = { it.id }) { msg ->
+                        val isLastStreaming = isGenerating && msg.id == messages.lastOrNull()?.id
+                        MessageBubble(
+                            message = msg,
+                            isStreaming = isLastStreaming
+                        )
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isAtBottom,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = palette.surfaceRaised,
+                        border = BorderStroke(1.dp, palette.lineStrong),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clickable {
+                                shouldAutoScroll = true
+                                scope.launch {
+                                    if (messages.isNotEmpty()) {
+                                        listState.animateScrollToItem(messages.lastIndex, Int.MAX_VALUE)
+                                    }
+                                }
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Scroll to bottom",
+                                tint = palette.text,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -192,6 +259,7 @@ fun ChatScreen(
                     inputText = ""
                     attachedImages = emptyList()
                     attachedLinks = emptyList()
+                    shouldAutoScroll = true
                     onSend(toSend, imgs, lnks)
                 }
             },
