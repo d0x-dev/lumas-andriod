@@ -1,5 +1,9 @@
 package com.lumas.app.ui.screens
 
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -50,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -334,6 +340,26 @@ private fun SshEditSheet(
     var passphrase by remember(server) { mutableStateOf(server?.passphrase ?: "") }
     var enabled by remember(server) { mutableStateOf(server?.enabled ?: true) }
     var showSecret by remember { mutableStateOf(false) }
+    var importedKeyName by remember(server) { mutableStateOf<String?>(null) }
+
+    val context = LocalContext.current
+    val keyFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                val fileName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (cursor.moveToFirst() && nameIdx >= 0) cursor.getString(nameIdx) else null
+                } ?: "key file"
+                val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                if (!content.isNullOrBlank()) {
+                    privateKey = content.trim()
+                    importedKeyName = fileName
+                }
+            }
+        }
+    }
 
     fun buildRecord(): SshServerRecord {
         return SshServerRecord(
@@ -451,10 +477,31 @@ private fun SshEditSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
             } else {
+                OutlinedButton(
+                    onClick = { keyFilePicker.launch(arrayOf("*/*")) },
+                    border = BorderStroke(1.dp, palette.lineStrong),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        Icons.Default.FileOpen,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = importedKeyName?.let { "Imported: $it" } ?: "Import .pem / .psk / Key File",
+                        color = palette.text
+                    )
+                }
                 OutlinedTextField(
                     value = privateKey,
-                    onValueChange = { privateKey = it },
-                    label = { Text("Private Key (PEM / OpenSSH)") },
+                    onValueChange = {
+                        privateKey = it
+                        importedKeyName = null
+                    },
+                    label = { Text("Private Key (PEM / OpenSSH / PSK)") },
                     minLines = 4,
                     maxLines = 8,
                     shape = RoundedCornerShape(10.dp),
