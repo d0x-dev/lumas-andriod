@@ -485,11 +485,15 @@ private fun MessageBubble(
                 }
             }
 
-            if (message.content.isNotBlank()) {
+            val visibleContent = remember(message.content) {
+                stripSshExecTags(message.content)
+            }
+
+            if (visibleContent.isNotBlank()) {
                 SelectionContainer {
-                    MarkdownText(markdown = message.content)
+                    MarkdownText(markdown = visibleContent)
                 }
-            } else if (isStreaming && message.error == null) {
+            } else if (isStreaming && message.error == null && message.sshLogs.none { it.isRunning }) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -520,13 +524,13 @@ private fun MessageBubble(
                 }
             }
 
-            if (message.content.isNotBlank() && !isStreaming) {
+            if (visibleContent.isNotBlank() && !isStreaming) {
                 Row(
                     modifier = Modifier.padding(top = 4.dp),
                     horizontalArrangement = Arrangement.Start
                 ) {
                     IconButton(
-                        onClick = { clipboard.setText(AnnotatedString(message.content)) },
+                        onClick = { clipboard.setText(AnnotatedString(visibleContent)) },
                         modifier = Modifier.size(28.dp)
                     ) {
                         Icon(
@@ -545,20 +549,25 @@ private fun MessageBubble(
 @Composable
 private fun SshLogCard(log: SshExecutionLog) {
     val palette = LocalLumasPalette.current
-    var expanded by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    var expanded by remember(log.id) { mutableStateOf(true) }
 
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         color = palette.sidebar,
         border = BorderStroke(
             1.dp,
-            if (log.exitCode == 0) palette.accent.copy(alpha = 0.45f) else palette.warning.copy(alpha = 0.55f)
+            when {
+                log.isRunning -> palette.accent.copy(alpha = 0.7f)
+                log.exitCode == 0 -> palette.accent.copy(alpha = 0.45f)
+                else -> palette.warning.copy(alpha = 0.6f)
+            }
         ),
         modifier = Modifier
             .fillMaxWidth()
             .clickable { expanded = !expanded }
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -569,41 +578,122 @@ private fun SshLogCard(log: SshExecutionLog) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Terminal,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(15.dp)
-                    )
+                    if (log.isRunning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accent
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Terminal,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                     Text(
-                        text = "${log.serverName}: ${log.command}",
+                        text = log.serverName,
                         fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = palette.textSoft,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textSoft
                     )
                 }
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "exit ${log.exitCode}",
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = if (log.exitCode == 0) palette.accent else palette.warning
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (log.isRunning) "Running…" else "exit ${log.exitCode}",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = when {
+                            log.isRunning -> palette.accent
+                            log.exitCode == 0 -> palette.accent
+                            else -> palette.warning
+                        }
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = palette.muted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
-            AnimatedVisibility(visible = expanded) {
-                Text(
-                    text = log.output,
-                    fontSize = 11.5.sp,
-                    lineHeight = 17.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = palette.muted,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "$ ${log.command}",
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+                fontFamily = FontFamily.Monospace,
+                color = palette.text
+            )
+
+            AnimatedVisibility(visible = expanded && !log.isRunning && log.output.isNotBlank()) {
+                Column(modifier = Modifier.padding(top = 8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.app,
+                        border = BorderStroke(1.dp, palette.line),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                SelectionContainer {
+                                    Text(
+                                        text = log.output,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = palette.textSoft
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.clickable {
+                                        clipboard.setText(AnnotatedString(log.output))
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = "Copy output",
+                                        tint = palette.dim,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text("Copy output", fontSize = 11.sp, color = palette.dim)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+private val sshExecFullRegex = Regex("""<ssh_exec(?:\s+server=["'][^"']*["'])?\s*>.*?</ssh_exec>""", RegexOption.DOT_MATCHES_ALL)
+private val sshExecPartialRegex = Regex("""<ssh_exec\b[^>]*>.*$""", RegexOption.DOT_MATCHES_ALL)
+
+private fun stripSshExecTags(content: String): String {
+    return content
+        .replace(sshExecFullRegex, "")
+        .replace(sshExecPartialRegex, "")
+        .replace(Regex("""\n{3,}"""), "\n\n")
+        .trim()
 }
 
 @Composable

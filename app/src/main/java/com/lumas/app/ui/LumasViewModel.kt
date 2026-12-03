@@ -349,9 +349,22 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                             val target = sshServers.firstOrNull {
                                 it.name.equals(serverName, ignoreCase = true)
                             } ?: sshServers.first()
-                            val log = sshManager.executeCommand(target, cmd)
-                            logs.add(log)
-                            appendSshLog(convId, assistantMessageId, log)
+                            val logId = UUID.randomUUID().toString()
+                            val runningLog = SshExecutionLog(
+                                id = logId,
+                                serverName = target.name,
+                                command = cmd,
+                                output = "",
+                                exitCode = 0,
+                                isRunning = true
+                            )
+                            appendSshLog(convId, assistantMessageId, runningLog)
+                            val finished = sshManager.executeCommand(target, cmd).copy(
+                                id = logId,
+                                isRunning = false
+                            )
+                            logs.add(finished)
+                            updateSshLog(convId, assistantMessageId, finished)
                         }
                         if (generationCancelled) {
                             _isGenerating.value = false
@@ -435,6 +448,22 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                 messages = conv.messages.map { msg ->
                     if (msg.id != messageId) msg
                     else msg.copy(sshLogs = msg.sshLogs + log)
+                }
+            )
+        }
+    }
+
+    private fun updateSshLog(convId: String, messageId: String, log: SshExecutionLog) {
+        _conversations.value = _conversations.value.map { conv ->
+            if (conv.id != convId) conv
+            else conv.copy(
+                messages = conv.messages.map { msg ->
+                    if (msg.id != messageId) msg
+                    else msg.copy(
+                        sshLogs = msg.sshLogs.map { existing ->
+                            if (existing.id == log.id) log else existing
+                        }
+                    )
                 }
             )
         }

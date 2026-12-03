@@ -76,10 +76,12 @@ data class LinkAttachment(
 
 @Serializable
 data class SshExecutionLog(
+    val id: String = "",
     val serverName: String,
     val command: String,
     val output: String,
-    val exitCode: Int
+    val exitCode: Int,
+    val isRunning: Boolean = false
 )
 
 @Serializable
