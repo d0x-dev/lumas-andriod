@@ -12,6 +12,7 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.lumas.app.data.ImageAttachment
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
 import java.util.UUID
@@ -51,11 +52,12 @@ class LumasAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun dumpScreenTree(maxNodes: Int = 80): String {
+    fun dumpScreenTree(maxNodes: Int = 110): String {
         val root = rootInActiveWindow ?: return "No active window available."
+        val dm = resources.displayMetrics
         val lines = mutableListOf<String>()
         val pkg = root.packageName?.toString() ?: "unknown"
-        lines.add("Active package: $pkg")
+        lines.add("Screen: ${dm.widthPixels}x${dm.heightPixels} | Active package: $pkg")
 
         fun visit(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || lines.size >= maxNodes) return
@@ -95,6 +97,49 @@ class LumasAccessibilityService : AccessibilityService() {
 
         visit(root, 0)
         return lines.joinToString("\n")
+    }
+
+    suspend fun findAndTapByText(query: String): Pair<Boolean, String> {
+        val root = rootInActiveWindow ?: return false to "No active window available."
+        val q = query.trim()
+        if (q.isEmpty()) return false to "Target text is required."
+
+        val exactMatches = mutableListOf<AccessibilityNodeInfo>()
+        val partialMatches = mutableListOf<AccessibilityNodeInfo>()
+
+        fun collect(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            val t = node.text?.toString()?.trim().orEmpty()
+            val d = node.contentDescription?.toString()?.trim().orEmpty()
+            if (t.equals(q, ignoreCase = true) || d.equals(q, ignoreCase = true)) {
+                exactMatches.add(node)
+            } else if (t.contains(q, ignoreCase = true) || d.contains(q, ignoreCase = true)) {
+                partialMatches.add(node)
+            }
+            for (i in 0 until node.childCount) {
+                collect(node.getChild(i))
+            }
+        }
+
+        collect(root)
+        val target = exactMatches.firstOrNull() ?: partialMatches.firstOrNull()
+            ?: return false to "No element found matching '$query'."
+
+        val rect = Rect()
+        target.getBoundsInScreen(rect)
+        val cx = rect.centerX().toFloat()
+        val cy = rect.centerY().toFloat()
+
+        var clickableNode: AccessibilityNodeInfo? = target
+        while (clickableNode != null && !clickableNode.isClickable) {
+            clickableNode = clickableNode.parent
+        }
+        if (clickableNode != null && clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true to "Clicked '$query' at (${cx.toInt()}, ${cy.toInt()})."
+        }
+
+        val tapped = performTap(cx, cy)
+        return tapped to if (tapped) "Tapped '$query' at (${cx.toInt()}, ${cy.toInt()})." else "Tap failed for '$query'."
     }
 
     suspend fun captureScreenshot(): Result<ImageAttachment> = suspendCancellableCoroutine { cont ->
@@ -180,13 +225,13 @@ class LumasAccessibilityService : AccessibilityService() {
         y1: Float,
         x2: Float,
         y2: Float,
-        durationMs: Long = 350L
+        durationMs: Long = 400L
     ): Boolean = suspendCancellableCoroutine { cont ->
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(100L, 2000L))
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(120L, 2000L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
@@ -200,15 +245,22 @@ class LumasAccessibilityService : AccessibilityService() {
         if (!dispatched && cont.isActive) cont.resume(false)
     }
 
-    fun inputTextOnFocused(text: String): Boolean {
+    suspend fun inputTextOnFocused(text: String, submit: Boolean = false): Boolean {
         val root = rootInActiveWindow ?: return false
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?: findFirstEditable(root)
             ?: return false
+
+        focused.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        val setOk = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (setOk && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            delay(250)
+            focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
+        return setOk
     }
 
     private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {

@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import com.lumas.app.data.ImageAttachment
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 data class PhoneActionResult(
@@ -66,6 +67,7 @@ class PhoneControlManager(private val context: Context) {
         } ?: return PhoneActionResult("No launchable activity for ${match.first} (${match.second}).", isError = true)
 
         context.startActivity(launchIntent)
+        delay(2000)
         return PhoneActionResult("Opened ${match.first} (${match.second}).")
     }
 
@@ -80,6 +82,11 @@ class PhoneControlManager(private val context: Context) {
             val apps = listInstalledApps()
             val formatted = apps.take(80).joinToString("\n") { "- ${it.first} (${it.second})" }
             return PhoneActionResult("Installed apps (${apps.size}):\n$formatted")
+        }
+        if (action == "wait") {
+            val ms = attrs["ms"]?.toLongOrNull()?.coerceIn(200L, 5000L) ?: 1500L
+            delay(ms)
+            return PhoneActionResult("Waited ${ms}ms.")
         }
 
         val service = LumasAccessibilityService.instance
@@ -111,6 +118,13 @@ class PhoneControlManager(private val context: Context) {
                 PhoneActionResult(service.dumpScreenTree())
             }
 
+            "tap_text", "click_text" -> {
+                val target = attrs["target"] ?: attrs["text"] ?: ""
+                val (ok, msg) = service.findAndTapByText(target)
+                if (ok) delay(800)
+                PhoneActionResult(msg, isError = !ok)
+            }
+
             "tap" -> {
                 val x = attrs["x"]?.toFloatOrNull()
                 val y = attrs["y"]?.toFloatOrNull()
@@ -118,6 +132,7 @@ class PhoneControlManager(private val context: Context) {
                     PhoneActionResult("tap requires numeric x and y coordinates.", isError = true)
                 } else {
                     val ok = service.performTap(x, y)
+                    if (ok) delay(800)
                     PhoneActionResult(if (ok) "Tapped ($x, $y)." else "Tap failed at ($x, $y).", isError = !ok)
                 }
             }
@@ -128,35 +143,42 @@ class PhoneControlManager(private val context: Context) {
                 val x2 = attrs["x2"]?.toFloatOrNull() ?: 500f
                 val y2 = attrs["y2"]?.toFloatOrNull() ?: 500f
                 val ok = service.performSwipe(x1, y1, x2, y2)
+                if (ok) delay(800)
                 PhoneActionResult(if (ok) "Swiped ($x1,$y1) -> ($x2,$y2)." else "Swipe failed.", isError = !ok)
             }
 
             "type", "input" -> {
                 val text = attrs["text"].orEmpty()
-                val ok = service.inputTextOnFocused(text)
+                val submit = attrs["submit"]?.toBooleanStrictOrNull() ?: false
+                val ok = service.inputTextOnFocused(text, submit)
+                if (ok) delay(600)
                 PhoneActionResult(
-                    if (ok) "Typed text into focused field." else "No editable focused field found.",
+                    if (ok) "Typed '$text'${if (submit) " and submitted" else ""}." else "No editable focused field found.",
                     isError = !ok
                 )
             }
 
             "back" -> {
                 val ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                if (ok) delay(700)
                 PhoneActionResult(if (ok) "Pressed Back." else "Back action failed.", isError = !ok)
             }
 
             "home" -> {
                 val ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                if (ok) delay(700)
                 PhoneActionResult(if (ok) "Pressed Home." else "Home action failed.", isError = !ok)
             }
 
             "recents" -> {
                 val ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+                if (ok) delay(700)
                 PhoneActionResult(if (ok) "Opened Recents." else "Recents action failed.", isError = !ok)
             }
 
             "notifications" -> {
                 val ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+                if (ok) delay(700)
                 PhoneActionResult(if (ok) "Opened Notifications." else "Notifications action failed.", isError = !ok)
             }
 

@@ -369,14 +369,22 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         val phoneSection = """
             ## Phone Control & Accessibility (${if (accessibilityEnabled) "ENABLED" else "NOT ENABLED"})
             You can inspect and control the user's Android phone using `<phone_action>`:
-            - `<phone_action action="open_app" target="APP_NAME_OR_PACKAGE" />` — open any installed app (works even without Accessibility)
+            - `<phone_action action="open_app" target="APP_NAME_OR_PACKAGE" />` — open any installed app (auto-waits 2s for launch)
             - `<phone_action action="list_apps" />` — list installed apps
-            - `<phone_action action="screenshot" />` — take a live screenshot + read screen UI hierarchy (requires Accessibility)
-            - `<phone_action action="screen_tree" />` — inspect current screen UI elements and coordinates (requires Accessibility)
-            - `<phone_action action="tap" x="540" y="1200" />` — tap coordinates
+            - `<phone_action action="screenshot" />` — take a live screenshot + read screen UI hierarchy with exact `center=(x,y)` coordinates
+            - `<phone_action action="screen_tree" />` — inspect current screen UI elements and coordinates
+            - `<phone_action action="tap_text" target="Search" />` — find a UI element by text or contentDescription and tap it accurately
+            - `<phone_action action="tap" x="540" y="1200" />` — tap exact coordinates
             - `<phone_action action="swipe" x1="500" y1="1500" x2="500" y2="500" />` — swipe/scroll
-            - `<phone_action action="type" text="hello" />` — type text into focused input
+            - `<phone_action action="type" text="hello" submit="true" />` — type text into focused input and optionally press Enter/Search
+            - `<phone_action action="wait" ms="1500" />` — wait for loading/animations
             - `<phone_action action="back" />` / `home` / `recents` / `notifications`
+
+            STRICT PHONE CONTROL RULES (follow carefully):
+            1. NEVER rush or emit multiple UI control actions (`tap`, `tap_text`, `type`, `swipe`) in the same turn.
+            2. Perform ONE action per turn, wait for the result, then call `screenshot` (or `screen_tree`) to analyze what is actually on screen before deciding the next action.
+            3. After `open_app`, ALWAYS call `screenshot` first to inspect the app screen before tapping or typing.
+            4. Prefer `tap_text` (matching visible text or contentDescription like `"Search"`) over guessing coordinates; when using `tap`, use exact `center=(x,y)` values from `screen_tree` / `screenshot`.
             ${if (!accessibilityEnabled) "Note: Accessibility is currently NOT enabled. If screenshot/tap/type is needed, instruct the user to enable it in **Settings -> Phone Control & Accessibility**." else ""}
         """.trimIndent()
 
@@ -443,7 +451,7 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                     mcpActions.isNotEmpty() ||
                     phoneActions.isNotEmpty()
 
-                if (!generationCancelled && hasAnyTool && step < 8) {
+                if (!generationCancelled && hasAnyTool && step < 15) {
                     viewModelScope.launch {
                         val resultParts = mutableListOf<String>()
                         val resultImages = mutableListOf<ImageAttachment>()
