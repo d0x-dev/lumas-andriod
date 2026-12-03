@@ -2,6 +2,7 @@ package com.lumas.app
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
@@ -113,6 +114,14 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
     val scope = rememberCoroutineScope()
 
     var showModelPicker by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = drawerState.isOpen || state.page != AppPage.CHAT) {
+        if (drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+        } else if (state.page != AppPage.CHAT) {
+            viewModel.navigateTo(AppPage.CHAT)
+        }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
