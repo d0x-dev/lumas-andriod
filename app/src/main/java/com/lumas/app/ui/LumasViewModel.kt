@@ -11,6 +11,7 @@ import com.lumas.app.data.ImageAttachment
 import com.lumas.app.data.LinkAttachment
 import com.lumas.app.data.LumasStore
 import com.lumas.app.data.ModelOption
+import com.lumas.app.data.ProviderCatalog
 import com.lumas.app.data.ProviderCategory
 import com.lumas.app.data.ProviderProtocol
 import com.lumas.app.data.ProviderRecord
@@ -308,6 +309,11 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                - **SSH Servers**: Users can add multiple SSH servers with Password or SSH Key Pair auth in the **SSH Servers** screen (terminal >_ icon in the top bar or drawer) so you can run commands directly.
                - **Settings & Theme**: Users can change their name and toggle Dark/Light mode in Settings.
 
+            ## Provider & Model Management Tool
+            You can inspect, add, test, and manage AI providers and their models directly using:
+            <provider_action action="list|add|test|fetch_models|add_model|remove_model|delete" provider="NAME_OR_ID" protocol="OPENAI|ANTHROPIC|GEMINI" base_url="URL" api_key="KEY" model="MODEL_ID" />
+            - When adding or testing a provider while an SSH server is connected, you can also test the endpoint from the SSH server using `<ssh_exec>` first if it's a local/self-hosted URL, or use `action="test"` to verify it.
+
             $sshSection
         """.trimIndent()
     }
@@ -341,39 +347,51 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                 activeCall = null
                 val turnText = turnBuffer.toString()
                 val commands = parseSshCommands(turnText)
-                if (!generationCancelled && commands.isNotEmpty() && sshServers.isNotEmpty() && step < 6) {
+                val providerActions = parseProviderActions(turnText)
+                if (!generationCancelled && (commands.isNotEmpty() || providerActions.isNotEmpty()) && step < 6) {
                     viewModelScope.launch {
-                        val logs = mutableListOf<SshExecutionLog>()
-                        for ((serverName, cmd) in commands) {
-                            if (generationCancelled) break
-                            val target = sshServers.firstOrNull {
-                                it.name.equals(serverName, ignoreCase = true)
-                            } ?: sshServers.first()
-                            val logId = UUID.randomUUID().toString()
-                            val runningLog = SshExecutionLog(
-                                id = logId,
-                                serverName = target.name,
-                                command = cmd,
-                                output = "",
-                                exitCode = 0,
-                                isRunning = true
-                            )
-                            appendSshLog(convId, assistantMessageId, runningLog)
-                            val finished = sshManager.executeCommand(target, cmd).copy(
-                                id = logId,
-                                isRunning = false
-                            )
-                            logs.add(finished)
-                            updateSshLog(convId, assistantMessageId, finished)
+                        val resultParts = mutableListOf<String>()
+
+                        if (commands.isNotEmpty() && sshServers.isNotEmpty()) {
+                            for ((serverName, cmd) in commands) {
+                                if (generationCancelled) break
+                                val target = sshServers.firstOrNull {
+                                    it.name.equals(serverName, ignoreCase = true)
+                                } ?: sshServers.first()
+                                val logId = UUID.randomUUID().toString()
+                                val runningLog = SshExecutionLog(
+                                    id = logId,
+                                    serverName = target.name,
+                                    command = cmd,
+                                    output = "",
+                                    exitCode = 0,
+                                    isRunning = true
+                                )
+                                appendSshLog(convId, assistantMessageId, runningLog)
+                                val finished = sshManager.executeCommand(target, cmd).copy(
+                                    id = logId,
+                                    isRunning = false
+                                )
+                                updateSshLog(convId, assistantMessageId, finished)
+                                resultParts.add(
+                                    "<ssh_result server=\"${finished.serverName}\" exit_code=\"${finished.exitCode}\">\n${finished.output}\n</ssh_result>"
+                                )
+                            }
                         }
-                        if (generationCancelled) {
+
+                        for (attrs in providerActions) {
+                            if (generationCancelled) break
+                            val actionOut = executeProviderAction(attrs, sshServers)
+                            resultParts.add("<provider_result>\n$actionOut\n</provider_result>")
+                        }
+
+                        if (generationCancelled || resultParts.isEmpty()) {
                             _isGenerating.value = false
                             store.saveConversations(_conversations.value)
                             return@launch
                         }
-                        val resultText = logs.joinToString("\n\n") { log ->
-                            "<ssh_result server=\"${log.serverName}\" exit_code=\"${log.exitCode}\">\n${log.output}\n</ssh_result>"
-                        }
+
+                        val resultText = resultParts.joinToString("\n\n")
                         val nextMessages = requestMessages +
                             ChatMessage(id = UUID.randomUUID().toString(), role = ChatRole.ASSISTANT, content = turnText) +
                             ChatMessage(id = UUID.randomUUID().toString(), role = ChatRole.USER, content = resultText)
@@ -411,6 +429,125 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
             val cmd = match.groupValues[2].trim()
             if (cmd.isNotEmpty()) server to cmd else null
         }.toList()
+    }
+
+    private fun parseProviderActions(text: String): List<Map<String, String>> {
+        val tagRegex = Regex("""<provider_action\b([^>]*)/?>""")
+        val attrRegex = Regex("""(\w+)\s*=\s*["']([^"']*)["']""")
+        return tagRegex.findAll(text).map { match ->
+            attrRegex.findAll(match.groupValues[1]).associate {
+                it.groupValues[1].lowercase() to it.groupValues[2]
+            }
+        }.filter { it.isNotEmpty() }.toList()
+    }
+
+    private suspend fun executeProviderAction(
+        attrs: Map<String, String>,
+        sshServers: List<SshServerRecord>
+    ): String {
+        val action = attrs["action"].orEmpty().lowercase()
+        val providerKey = attrs["provider"].orEmpty().trim()
+        val modelId = attrs["model"].orEmpty().trim()
+
+        fun findProvider(): ProviderRecord? {
+            if (providerKey.isEmpty()) return null
+            return _providers.value.firstOrNull {
+                it.id.equals(providerKey, ignoreCase = true) ||
+                    it.name.equals(providerKey, ignoreCase = true) ||
+                    it.kind.equals(providerKey, ignoreCase = true)
+            }
+        }
+
+        return when (action) {
+            "list" -> _providers.value.joinToString("\n") { p ->
+                val models = (listOf(p.modelId) + p.cachedModels).filter { it.isNotBlank() }.distinct()
+                "- ${p.name} (id=${p.id}, enabled=${p.enabled}, protocol=${p.protocol.name}, url=${p.baseUrl}, models=${models.take(10).joinToString(",")})"
+            }
+
+            "add" -> {
+                val name = providerKey.ifEmpty { "Custom Provider" }
+                val proto = runCatching {
+                    ProviderProtocol.valueOf(attrs["protocol"].orEmpty().uppercase())
+                }.getOrDefault(ProviderProtocol.OPENAI)
+                val baseUrl = attrs["base_url"].orEmpty().trim()
+                val apiKey = attrs["api_key"].orEmpty().trim()
+                if (baseUrl.isEmpty()) return "Error: base_url is required"
+
+                val newRecord = ProviderRecord(
+                    id = "custom-${UUID.randomUUID().toString().take(8)}",
+                    kind = "custom",
+                    name = name,
+                    category = ProviderCategory.CUSTOM,
+                    protocol = proto,
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    modelId = modelId,
+                    enabled = true,
+                    requiresApiKey = apiKey.isNotBlank(),
+                    summary = baseUrl,
+                    cachedModels = if (modelId.isNotBlank()) listOf(modelId) else emptyList()
+                )
+                val sshCheck = if (sshServers.isNotEmpty()) {
+                    val cmd = "curl -sS -m 5 -o /dev/null -w \"HTTP %{http_code}\" \"${baseUrl.trimEnd('/')}/models\""
+                    val log = sshManager.executeCommand(sshServers.first(), cmd, timeoutMs = 10_000)
+                    " | SSH check (${sshServers.first().name}): ${log.output}"
+                } else ""
+                val directTest = aiClient.testProvider(newRecord)
+                saveProvider(newRecord)
+                directTest.fold(
+                    onSuccess = { "Added and verified ${newRecord.name}: $it$sshCheck" },
+                    onFailure = { "Added ${newRecord.name} (direct test: ${it.message})$sshCheck" }
+                )
+            }
+
+            "test" -> {
+                val p = findProvider() ?: return "Provider not found: $providerKey"
+                val sshCheck = if (sshServers.isNotEmpty()) {
+                    val cmd = "curl -sS -m 5 -o /dev/null -w \"HTTP %{http_code}\" \"${p.baseUrl.trimEnd('/')}/models\""
+                    val log = sshManager.executeCommand(sshServers.first(), cmd, timeoutMs = 10_000)
+                    "SSH (${sshServers.first().name}): ${log.output}\n"
+                } else ""
+                val direct = aiClient.testProvider(p)
+                sshCheck + direct.fold(
+                    onSuccess = { "Direct: $it" },
+                    onFailure = { "Direct failed: ${it.message}" }
+                )
+            }
+
+            "fetch_models" -> {
+                val p = findProvider() ?: return "Provider not found: $providerKey"
+                aiClient.fetchModels(p).fold(
+                    onSuccess = { models ->
+                        saveProvider(p.copy(cachedModels = models, modelId = p.modelId.ifBlank { models.firstOrNull().orEmpty() }))
+                        "Fetched ${models.size} models for ${p.name}: ${models.take(20).joinToString(", ")}"
+                    },
+                    onFailure = { "Failed to fetch models for ${p.name}: ${it.message}" }
+                )
+            }
+
+            "add_model" -> {
+                val p = findProvider() ?: return "Provider not found: $providerKey"
+                if (modelId.isEmpty()) return "model is required"
+                addModelToProvider(p.id, modelId)
+                "Added model '$modelId' to ${p.name}"
+            }
+
+            "remove_model" -> {
+                val p = findProvider() ?: return "Provider not found: $providerKey"
+                if (modelId.isEmpty()) return "model is required"
+                removeModelFromProvider(p.id, modelId)
+                "Removed model '$modelId' from ${p.name}"
+            }
+
+            "delete" -> {
+                val p = findProvider() ?: return "Provider not found: $providerKey"
+                if (p.category != ProviderCategory.CUSTOM) return "Only custom providers can be deleted"
+                removeProvider(p.id)
+                "Deleted custom provider ${p.name}"
+            }
+
+            else -> "Unknown provider_action: $action"
+        }
     }
 
     fun stopGeneration() {
@@ -546,6 +683,63 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
             }
             _fetchingProviderIds.value = _fetchingProviderIds.value - provider.id
         }
+    }
+
+    fun testProvider(provider: ProviderRecord) {
+        if (provider.id in _fetchingProviderIds.value) return
+        _fetchingProviderIds.value = _fetchingProviderIds.value + provider.id
+        _providerNotice.value = null
+
+        viewModelScope.launch {
+            val sshList = uiState.value.enabledSshServers
+            val sshNote = if (sshList.isNotEmpty()) {
+                val target = sshList.first()
+                val cmd = "curl -sS -m 5 -o /dev/null -w \"HTTP %{http_code}\" \"${provider.baseUrl.trimEnd('/')}/models\""
+                val log = sshManager.executeCommand(target, cmd, timeoutMs = 10_000)
+                " | SSH (${target.name}): ${log.output}"
+            } else ""
+
+            val result = aiClient.testProvider(provider)
+            result.onSuccess { msg ->
+                _providerNotice.value = "$msg$sshNote"
+            }.onFailure { err ->
+                _providerNotice.value = "Test failed: ${err.message}$sshNote"
+            }
+            _fetchingProviderIds.value = _fetchingProviderIds.value - provider.id
+        }
+    }
+
+    fun addModelToProvider(providerId: String, modelId: String) {
+        val clean = modelId.trim()
+        if (clean.isEmpty()) return
+        val updated = _providers.value.map { p ->
+            if (p.id != providerId) p
+            else p.copy(
+                cachedModels = (p.cachedModels + clean).distinct(),
+                modelId = p.modelId.ifBlank { clean }
+            )
+        }
+        _providers.value = updated
+        store.saveProviders(updated)
+    }
+
+    fun removeModelFromProvider(providerId: String, modelId: String) {
+        val updated = _providers.value.map { p ->
+            if (p.id != providerId) p
+            else {
+                val nextModels = p.cachedModels.filterNot { it == modelId }
+                val nextDefault = if (p.modelId == modelId) nextModels.firstOrNull().orEmpty() else p.modelId
+                p.copy(cachedModels = nextModels, modelId = nextDefault)
+            }
+        }
+        _providers.value = updated
+        store.saveProviders(updated)
+    }
+
+    fun resetPresetProvider(providerId: String) {
+        val preset = ProviderCatalog.defaultPresets.firstOrNull { it.id == providerId } ?: return
+        saveProvider(preset)
+        _providerNotice.value = "Reset ${preset.name} to defaults"
     }
 
     fun saveSshServer(record: SshServerRecord) {

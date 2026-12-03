@@ -36,6 +36,13 @@ class LumasAiClient {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    suspend fun testProvider(provider: ProviderRecord): Result<String> {
+        val modelsRes = fetchModels(provider)
+        return modelsRes.map { list ->
+            "Connected to ${provider.name} · ${list.size} models available"
+        }
+    }
+
     suspend fun fetchModels(provider: ProviderRecord): Result<List<String>> = withContext(Dispatchers.IO) {
         runCatching {
             val base = provider.baseUrl.trimEnd('/')

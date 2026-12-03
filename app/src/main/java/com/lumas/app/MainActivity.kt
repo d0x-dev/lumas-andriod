@@ -189,7 +189,11 @@ private fun LumasAppShell(viewModel: LumasViewModel) {
                             viewModel.addCustomProvider(name, proto, url, key, model)
                         },
                         onRemoveProvider = { viewModel.removeProvider(it) },
+                        onResetProvider = { viewModel.resetPresetProvider(it) },
                         onFetchModels = { viewModel.fetchModels(it) },
+                        onTestProvider = { viewModel.testProvider(it) },
+                        onAddModel = { pid, mid -> viewModel.addModelToProvider(pid, mid) },
+                        onRemoveModel = { pid, mid -> viewModel.removeModelFromProvider(pid, mid) },
                         modifier = Modifier.padding(innerPadding)
                     )
                 }

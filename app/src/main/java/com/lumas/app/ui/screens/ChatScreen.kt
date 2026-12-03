@@ -755,11 +755,15 @@ private fun SshLogCard(log: SshExecutionLog) {
 
 private val sshExecFullRegex = Regex("""<ssh_exec(?:\s+server=["'][^"']*["'])?\s*>.*?</ssh_exec>""", RegexOption.DOT_MATCHES_ALL)
 private val sshExecPartialRegex = Regex("""<ssh_exec\b[^>]*>.*$""", RegexOption.DOT_MATCHES_ALL)
+private val providerActionRegex = Regex("""<provider_action\b[^>]*?/?>""")
+private val providerActionPartialRegex = Regex("""<provider_action\b[^>]*$""")
 
 private fun stripSshExecTags(content: String): String {
     return content
         .replace(sshExecFullRegex, "")
         .replace(sshExecPartialRegex, "")
+        .replace(providerActionRegex, "")
+        .replace(providerActionPartialRegex, "")
         .replace(Regex("""\n{3,}"""), "\n\n")
         .trim()
 }
