@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
@@ -106,8 +107,10 @@ fun ChatScreen(
     activeModel: ModelOption?,
     activeSshCount: Int,
     isGenerating: Boolean,
+    retryStatus: String?,
     onSend: (String, List<ImageAttachment>, List<LinkAttachment>) -> Unit,
     onStop: () -> Unit,
+    onRetry: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onOpenProviders: () -> Unit,
     onOpenSsh: () -> Unit,
@@ -195,10 +198,14 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(items = messages, key = { it.id }) { msg ->
-                        val isLastStreaming = isGenerating && msg.id == messages.lastOrNull()?.id
+                        val isLast = msg.id == messages.lastOrNull()?.id
+                        val isLastStreaming = isGenerating && isLast
                         MessageBubble(
                             message = msg,
-                            isStreaming = isLastStreaming
+                            isStreaming = isLastStreaming,
+                            isLastMessage = isLast,
+                            retryStatus = if (isLastStreaming) retryStatus else null,
+                            onRetry = onRetry
                         )
                     }
                 }
@@ -392,7 +399,10 @@ private fun StarterChip(
 @Composable
 private fun MessageBubble(
     message: ChatMessage,
-    isStreaming: Boolean
+    isStreaming: Boolean,
+    isLastMessage: Boolean,
+    retryStatus: String?,
+    onRetry: () -> Unit
 ) {
     val palette = LocalLumasPalette.current
     val clipboard = LocalClipboardManager.current
@@ -584,7 +594,11 @@ private fun MessageBubble(
                         strokeWidth = 2.dp,
                         color = palette.accent
                     )
-                    Text("Thinking…", fontSize = 13.sp, color = palette.muted)
+                    Text(
+                        text = retryStatus ?: "Thinking…",
+                        fontSize = 13.sp,
+                        color = if (retryStatus != null) palette.warning else palette.muted
+                    )
                 }
             }
 
@@ -595,19 +609,44 @@ private fun MessageBubble(
                     color = palette.danger.copy(alpha = 0.12f),
                     border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.45f))
                 ) {
-                    Text(
-                        text = message.error,
-                        color = palette.danger,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(10.dp)
-                    )
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(
+                            text = message.error,
+                            color = palette.danger,
+                            fontSize = 13.sp
+                        )
+                        if (isLastMessage && !isStreaming) {
+                            Spacer(Modifier.height(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.surfaceRaised,
+                                border = BorderStroke(1.dp, palette.lineStrong),
+                                modifier = Modifier.clickable(onClick = onRetry)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        contentDescription = "Retry",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.text)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
             if (visibleContent.isNotBlank() && !isStreaming) {
                 Row(
                     modifier = Modifier.padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.Start
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
                         onClick = { clipboard.setText(AnnotatedString(visibleContent)) },
@@ -619,6 +658,19 @@ private fun MessageBubble(
                             tint = palette.dim,
                             modifier = Modifier.size(14.dp)
                         )
+                    }
+                    if (isLastMessage) {
+                        IconButton(
+                            onClick = onRetry,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Regenerate response",
+                                tint = palette.dim,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
                 }
             }

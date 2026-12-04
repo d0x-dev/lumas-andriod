@@ -58,6 +58,7 @@ data class LumasUiState(
     val providerNotice: String? = null,
     val sshNotice: String? = null,
     val mcpNotice: String? = null,
+    val retryStatus: String? = null,
     val accessibilityEnabled: Boolean = false
 ) {
     val activeConversation: Conversation?
@@ -126,6 +127,7 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
     private val _providerNotice = MutableStateFlow<String?>(null)
     private val _sshNotice = MutableStateFlow<String?>(null)
     private val _mcpNotice = MutableStateFlow<String?>(null)
+    private val _retryStatus = MutableStateFlow<String?>(null)
     private val _accessibilityEnabled = MutableStateFlow(phoneManager.isAccessibilityEnabled())
 
     private var activeCall: Call? = null
@@ -147,6 +149,7 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         _providerNotice,
         _sshNotice,
         _mcpNotice,
+        _retryStatus,
         _accessibilityEnabled
     ) { values ->
         @Suppress("UNCHECKED_CAST")
@@ -166,7 +169,8 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
             providerNotice = values[12] as String?,
             sshNotice = values[13] as String?,
             mcpNotice = values[14] as String?,
-            accessibilityEnabled = values[15] as Boolean
+            retryStatus = values[15] as String?,
+            accessibilityEnabled = values[16] as Boolean
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LumasUiState())
 
@@ -434,7 +438,11 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
                 turnBuffer.append(contentDelta)
                 appendAssistantDelta(convId, assistantMessageId, contentDelta, reasoningDelta)
             },
+            onStatus = { status ->
+                _retryStatus.value = status
+            },
             onComplete = {
+                _retryStatus.value = null
                 activeCall = null
                 val turnText = turnBuffer.toString()
                 val sshCommands = parseSshCommands(turnText)
@@ -563,10 +571,69 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
             },
             onError = { errMsg ->
                 setAssistantError(convId, assistantMessageId, errMsg)
+                _retryStatus.value = null
                 _isGenerating.value = false
                 activeCall = null
                 store.saveConversations(_conversations.value)
             }
+        )
+    }
+
+    fun retryLastMessage() {
+        if (_isGenerating.value) return
+        val state = uiState.value
+        val conv = state.activeConversation ?: return
+        val lastMsg = conv.messages.lastOrNull() ?: return
+        val history = if (lastMsg.role == ChatRole.ASSISTANT) {
+            conv.messages.dropLast(1)
+        } else {
+            conv.messages
+        }
+        if (history.isEmpty()) return
+
+        val modelOption = state.activeModel ?: run {
+            _providerNotice.value = "Enable a provider and select a model first."
+            _page.value = AppPage.PROVIDERS
+            return
+        }
+        val provider = state.providers.firstOrNull { it.id == modelOption.providerId } ?: return
+
+        val assistantMessageId = UUID.randomUUID().toString()
+        val placeholder = ChatMessage(
+            id = assistantMessageId,
+            role = ChatRole.ASSISTANT,
+            content = "",
+            modelLabel = "${provider.name} · ${modelOption.modelId}"
+        )
+        val updatedConv = conv.copy(
+            messages = history + placeholder,
+            providerId = provider.id,
+            modelId = modelOption.modelId,
+            updatedAt = System.currentTimeMillis()
+        )
+        val updatedList = listOf(updatedConv) + _conversations.value.filterNot { it.id == conv.id }
+        _conversations.value = updatedList
+        _isGenerating.value = true
+        _retryStatus.value = null
+        generationCancelled = false
+        store.saveConversations(updatedList)
+
+        val effectiveSystemPrompt = buildEffectiveSystemPrompt(
+            userName = state.settings.userName,
+            sshServers = state.enabledSshServers,
+            mcpServers = state.enabledMcpServers,
+            skills = state.enabledSkills,
+            accessibilityEnabled = phoneManager.isAccessibilityEnabled()
+        )
+
+        runModelTurn(
+            convId = conv.id,
+            assistantMessageId = assistantMessageId,
+            provider = provider,
+            modelId = modelOption.modelId,
+            requestMessages = history,
+            systemPrompt = effectiveSystemPrompt,
+            step = 0
         )
     }
 
@@ -817,6 +884,7 @@ class LumasViewModel(application: Application) : AndroidViewModel(application) {
         generationCancelled = true
         activeCall?.cancel()
         activeCall = null
+        _retryStatus.value = null
         _isGenerating.value = false
     }
 

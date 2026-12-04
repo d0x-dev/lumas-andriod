@@ -123,57 +123,132 @@ class LumasAiClient {
         messages: List<ChatMessage>,
         systemPrompt: String,
         onDelta: (contentDelta: String, reasoningDelta: String) -> Unit,
+        onStatus: (String?) -> Unit = {},
         onComplete: () -> Unit,
         onError: (String) -> Unit
     ): Call {
         val request = buildChatRequest(provider, modelId, messages, systemPrompt)
-        val call = client.newCall(request)
+        val handle = RetryableCallHandle()
 
         Thread {
-            try {
-                call.execute().use { response ->
-                    if (!response.isSuccessful) {
-                        val errBody = response.body?.string().orEmpty()
-                        onError("HTTP ${response.code}: ${extractErrorMessage(errBody)}")
-                        return@use
-                    }
-
-                    val body = response.body ?: run {
-                        onError("Empty response body")
-                        return@use
-                    }
-
-                    val contentType = response.header("Content-Type").orEmpty()
-                    if (!contentType.contains("text/event-stream", ignoreCase = true) &&
-                        contentType.contains("application/json", ignoreCase = true)
-                    ) {
-                        val raw = body.string()
-                        parseSingleJsonResponse(provider.protocol, raw, onDelta)
-                        onComplete()
-                        return@use
-                    }
-
-                    val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isBlank() || line.startsWith(":")) continue
-                        if (!line.startsWith("data:")) continue
-                        val payload = line.removePrefix("data:").trim()
-                        if (payload == "[DONE]") break
-                        parseSsePayload(provider.protocol, payload, onDelta)
-                    }
+            val maxRetries = 3
+            var attempt = 0
+            while (true) {
+                if (handle.cancelled) {
                     onComplete()
+                    return@Thread
                 }
-            } catch (e: Exception) {
-                if (call.isCanceled()) {
-                    onComplete()
-                } else {
+
+                val call = client.newCall(request)
+                handle.currentCall = call
+                var emittedAny = false
+
+                try {
+                    call.execute().use { response ->
+                        if (!response.isSuccessful) {
+                            val errBody = response.body?.string().orEmpty()
+                            val retryAfter = ProviderResilience.parseRetryAfterMs(response.header("Retry-After"))
+                            throw HttpStatusError(
+                                status = response.code,
+                                message = "HTTP ${response.code}: ${extractErrorMessage(errBody)}",
+                                retryAfterMs = retryAfter
+                            )
+                        }
+
+                        val body = response.body ?: throw HttpStatusError(500, "Empty response body")
+                        val contentType = response.header("Content-Type").orEmpty()
+                        if (!contentType.contains("text/event-stream", ignoreCase = true) &&
+                            contentType.contains("application/json", ignoreCase = true)
+                        ) {
+                            val raw = body.string()
+                            parseSingleJsonResponse(provider.protocol, raw) { c, r ->
+                                if (c.isNotEmpty() || r.isNotEmpty()) emittedAny = true
+                                onDelta(c, r)
+                            }
+                            if (!emittedAny) {
+                                throw IllegalStateException("Empty stream response")
+                            }
+                            onStatus(null)
+                            onComplete()
+                            return@Thread
+                        }
+
+                        val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isBlank() || line.startsWith(":")) continue
+                            if (!line.startsWith("data:")) continue
+                            val payload = line.removePrefix("data:").trim()
+                            if (payload == "[DONE]") break
+                            parseSsePayload(provider.protocol, payload) { c, r ->
+                                if (c.isNotEmpty() || r.isNotEmpty()) {
+                                    if (!emittedAny) onStatus(null)
+                                    emittedAny = true
+                                }
+                                onDelta(c, r)
+                            }
+                        }
+                        if (!emittedAny && !handle.cancelled) {
+                            throw IllegalStateException("Empty stream response")
+                        }
+                        onStatus(null)
+                        onComplete()
+                        return@Thread
+                    }
+                } catch (e: Exception) {
+                    if (handle.cancelled || call.isCanceled()) {
+                        onStatus(null)
+                        onComplete()
+                        return@Thread
+                    }
+
+                    val kind = ProviderResilience.classifyError(e, handle.cancelled)
+                    if (!emittedAny && ProviderResilience.isRetryable(kind) && attempt < maxRetries) {
+                        val waitMs = ProviderResilience.computeBackoffMs(
+                            attempt = attempt,
+                            retryAfterMs = (e as? HttpStatusError)?.retryAfterMs
+                        )
+                        val label = if (kind == ProviderErrorKind.RATE_LIMIT) "Rate limited" else "Connection issue"
+                        onStatus("$label, retrying in ${(waitMs / 1000.0).let { String.format("%.1fs", it) }} (attempt ${attempt + 2}/${maxRetries + 1})…")
+                        try {
+                            Thread.sleep(waitMs)
+                        } catch (_: InterruptedException) {
+                            onStatus(null)
+                            onComplete()
+                            return@Thread
+                        }
+                        attempt++
+                        continue
+                    }
+
+                    onStatus(null)
                     onError(e.message ?: "Network error")
+                    return@Thread
                 }
             }
         }.start()
 
-        return call
+        return handle
+    }
+
+    private class RetryableCallHandle : Call {
+        @Volatile
+        var cancelled = false
+        @Volatile
+        var currentCall: Call? = null
+
+        override fun cancel() {
+            cancelled = true
+            currentCall?.cancel()
+        }
+
+        override fun isCanceled(): Boolean = cancelled
+        override fun isExecuted(): Boolean = currentCall?.isExecuted() ?: false
+        override fun request(): Request = currentCall?.request() ?: Request.Builder().url("http://localhost").build()
+        override fun execute(): okhttp3.Response = throw UnsupportedOperationException()
+        override fun enqueue(responseCallback: okhttp3.Callback) = throw UnsupportedOperationException()
+        override fun timeout(): okio.Timeout = okio.Timeout.NONE
+        override fun clone(): Call = this
     }
 
     private fun buildUserText(msg: ChatMessage): String {
